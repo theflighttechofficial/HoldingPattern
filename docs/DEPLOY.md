@@ -1,0 +1,84 @@
+# Deploying and running HoldingPattern
+
+## Publish on Vercel
+
+What you get: one link. By default the site is static: insights, the model, a replay of every recorded day and
+incident, and a recorded day playing in step with the clock in Chennai. Press **Connect live** (top right) and
+the page switches to the aircraft flying around Chennai right now. Press **Disconnect**, or leave the tab hidden
+for five minutes, and it goes back to static. Nothing runs while nobody is connected.
+
+1. Put this folder on GitHub. With GitHub Desktop: *File > Add local repository*, then *Publish repository*.
+   Or from a terminal:
+
+   ```bash
+   git init -b main
+   git add .
+   git commit -m "HoldingPattern"
+   gh repo create holdingpattern --public --source=. --remote=origin --push
+   ```
+
+2. On https://vercel.com/new, import the repository and press **Deploy**. Leave every setting as it is:
+   `vercel.json` already tells Vercel how to build and serve the project.
+
+3. Open the production URL. Every later `git push` redeploys automatically.
+
+How the pieces fit:
+
+| Path | Role |
+|---|---|
+| `site/` | The prebuilt static site (HTML, CSS, JavaScript and the JSON data for insights, model and replays) |
+| `scripts/vercel-build.mjs` | Vercel's build step: checks `site/`, copies it to `dist/` and switches on the Connect button |
+| `api/live.js` | Vercel Function behind Connect: fetches one snapshot of aircraft around Chennai from adsb.lol (airplanes.live as a fallback) and returns it compactly; Vercel's CDN caches each answer for 4 seconds |
+| `site/js/engine.js` | Runs in the browser while connected: flight phases, landings and take-offs with runway, holding patterns, go-arounds and emergency squawks, from the snapshots it collects |
+| `vercel.json`, `.vercelignore` | Build command, output folder, function settings and cache headers; the Python pipeline is not uploaded |
+
+Live mode shows real positions and detections. Model predictions need traffic history, so they appear in
+Replays and on the Model tab, and live in the full Python server below.
+
+To change the data sources, set the environment variable `LIVE_SOURCES` in the Vercel project (for example
+`airplaneslive,adsblol`) and redeploy.
+
+### Refreshing the recorded data
+
+The data in `site/` comes from the Python pipeline. To rebuild it for other days:
+
+```bash
+hp backfill --date 2026-12-01..2026-12-07
+hp process-history --date 2026-12-01..2026-12-07
+hp train
+hp export-site            # rewrites site/
+git add site && git commit -m "New data" && git push
+```
+
+## Run it on your computer
+
+Python 3.11 or newer; run `hp` from this folder.
+
+```powershell
+# Windows (PowerShell)
+python -m venv .venv
+.venv\Scripts\Activate.ps1        # if blocked: Set-ExecutionPolicy -Scope CurrentUser RemoteSigned
+pip install -e ".[web]"
+hp serve --live adsblol           # http://localhost:8000, real-time, with model predictions
+```
+
+On macOS or Linux use `python3 -m venv .venv && source .venv/bin/activate`, then the same commands.
+
+| Command | What it does |
+|---|---|
+| `hp serve --live adsblol` | the full server on the live feed: map pushed over Server-Sent Events, model predictions for every arrival |
+| `hp serve --live airplaneslive` | the same with the airplanes.live API |
+| `hp serve --live readsb` | the same from your own receiver's `aircraft.json` |
+| `hp serve` | replays 30 Nov 2026 in step with the clock (needs the raw traces: `hp backfill --date 2026-11-30`) |
+
+To preview exactly what Vercel serves: `node scripts/vercel-build.mjs`, then `cd dist` and
+`python -m http.server 8080`. The Connect button needs the `/api/live` function, which `npx vercel dev` runs locally.
+
+## The full pipeline with Docker Compose
+
+```bash
+docker compose up -d --build
+```
+
+This starts Redpanda, ClickHouse, Grafana and the ingest, processor, METAR and web services. The website is on
+http://localhost:8000 and Grafana on http://localhost:3000.

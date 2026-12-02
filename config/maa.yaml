@@ -1,0 +1,174 @@
+# HoldingPattern configuration for Chennai International Airport (VOMM / MAA).
+# Airport and runway geometry come from OurAirports (data/ref/runways.csv).
+# Any value can be overridden with an environment variable, e.g.
+#   HP_KAFKA__BOOTSTRAP=redpanda:9092  HP_CLICKHOUSE__HOST=clickhouse
+
+airport:
+  icao: VOMM
+  iata: MAA
+  name: Chennai International Airport
+  lat: 12.990005
+  lon: 80.169296
+  elevation_ft: 52
+  timezone: Asia/Kolkata
+  runways:
+    - { ident: "07", lat: 12.9841, lon: 80.1530, heading_true: 71, elevation_ft: 43, opposite: "25" }
+    - { ident: "25", lat: 12.9960, lon: 80.184402, heading_true: 251, elevation_ft: 54, opposite: "07" }
+    - { ident: "12", lat: 13.0019, lon: 80.165802, heading_true: 119, elevation_ft: 44, opposite: "30" }
+    - { ident: "30", lat: 12.9934, lon: 80.182503, heading_true: 299, elevation_ft: 49, opposite: "12" }
+
+area:
+  # A trace is kept when any of its points falls inside this radius.
+  capture_radius_km: 260
+  # EUROCONTROL-style arrival sequencing and metering area (ASMA) rings.
+  asma_rings_nm: [40, 100]
+  # Approximate EGM96 geoid height near Chennai. Only used to convert GNSS
+  # (ellipsoid) altitude to MSL when barometric altitude is missing.
+  geoid_undulation_m: -90
+
+filters:
+  exclude_military: true          # readsb dbFlags bit 0
+  commercial_only: true           # keep airline-style callsigns only
+  callsign_regex: "^[A-Z]{3}[0-9][0-9A-Z]{0,3}$"
+  exclude_callsign_prefixes: ["VIP"]
+
+segmentation:
+  max_gap_s: 1200                 # split an aircraft's day into legs on gaps longer than this
+  min_leg_points: 20
+
+landing:
+  max_dist_km: 9.0                # last airborne point must be this close to the airport
+  max_height_ft: 1500             # ...and below this height above the airport
+  max_gap_to_ground_s: 240
+  runway_max_angle_deg: 25
+  runway_max_xtrack_km: 1.8
+
+holding:
+  resample_s: 5
+  max_sample_gap_s: 75            # do not interpolate across longer coverage gaps
+  min_turn_deg: 340               # net turn that counts as one lap
+  max_lap_s: 720
+  max_lap_diameter_km: 32
+  max_lap_closure_km: 9
+  merge_gap_s: 150
+  min_height_ft: 1500
+  max_dist_nm: 150
+  straight_turn_rate_dps: 0.6     # below this the aircraft is on a straight leg
+  min_straight_s: 25
+
+go_around:
+  approach_dist_km: 12.0
+  low_height_ft: 1200
+  min_climb_ft: 600
+  window_s: 300
+  min_prior_descent_ft: 500
+
+diversion:
+  approach_dist_nm: 25            # descending + inbound inside this range...
+  approach_max_alt_ft: 12000      # ...and below this altitude = set up for the airport
+  hold_dist_nm: 40                # or holding this close (used when no airport list is loaded)
+  max_hold_dist_nm: 80            # with an airport list: holds up to here count if MAA is the nearest major airport
+  exit_dist_nm: 45                # then left beyond this range without landing
+
+prediction:
+  ring_nm: 100
+
+sources:
+  adsblol:
+    url: "https://api.adsb.lol/v2/point/{lat}/{lon}/{radius_nm}"
+    poll_seconds: 5
+    radius_nm: 120
+  airplaneslive:
+    url: "https://api.airplanes.live/v2/point/{lat}/{lon}/{radius_nm}"
+    poll_seconds: 5
+    radius_nm: 120
+  readsb:
+    url: "http://localhost:8080/data/aircraft.json"
+    poll_seconds: 1
+
+history:
+  repo_template: "adsblol/globe_history_{year}"
+  instance: prod-0
+  raw_dir: data/raw
+
+metar:
+  station: VOMM
+  awc_url: "https://aviationweather.gov/api/data/metar?ids={station}&format=json&hours={hours}"
+  iem_url: "https://mesonet.agron.iastate.edu/cgi-bin/request/asos.py"
+  poll_seconds: 600
+
+kafka:
+  bootstrap: "localhost:19092"
+  positions_topic: adsb.positions
+  events_topic: hp.events
+  group_id: holdingpattern-processor
+
+clickhouse:
+  host: localhost
+  port: 8123
+  database: holdingpattern
+  user: default
+  password: ""
+
+duckdb:
+  path: data/holdingpattern.duckdb
+
+processor:
+  flight_timeout_s: 900           # close a flight after this long without positions
+  state_interval_s: 60            # airport_state snapshot cadence
+  live_window_s: 900              # rolling window for live hold-lap detection
+
+model:
+  dir: models
+
+web:
+  host: 0.0.0.0
+  port: 8000
+  live: replay             # hp serve feed: replay | adsblol | airplaneslive | readsb | kafka | off (HP_WEB__LIVE)
+  cors_origins: "*"        # comma-separated origins allowed to read the API from a browser (HP_WEB__CORS_ORIGINS)
+  snapshot_s: 2            # live push cadence (seconds)
+  trail_s: 300             # live trail length sent to new viewers
+  max_dist_nm: 130         # aircraft shown on the map
+  summary_days: 30         # Insights window (most recent days with data)
+  replay_step_s: 10        # featured replays
+  day_step_s: 30           # whole-day replays
+  demo_day: "2026-11-30"   # static demo: day replayed at real speed, aligned to the viewer's clock
+  repo_url: ""             # shown on the About tab when set
+  # Curated replays (local airport time), picked from the November 2026 backfill.
+  featured:
+    - id: diwali-diversion
+      title: "Diwali night: 41 minutes holding, then Bengaluru"
+      start: "2026-11-08T21:40"
+      end: "2026-11-08T23:40"
+      focus: IGO2002
+      blurb: "IGO2002, an A321neo, flies five laps at 11,000 ft, 45 NM west of the airport, for 41 minutes. At 22:59 it gives up and turns for Bengaluru."
+    - id: afternoon-wave-14nov
+      title: "The 14:40 wave: 9 holds in 30 minutes"
+      start: "2026-11-14T14:20"
+      end: "2026-11-14T15:40"
+      focus: IGO833
+      blurb: "The afternoon arrival bank stacks up. IGO833 holds twice, goes around from runway 12 at 15:02 and lands at 15:20."
+    - id: runway12-10nov
+      title: "Runway 12: two go-arounds in 13 minutes"
+      start: "2026-11-10T14:20"
+      end: "2026-11-10T16:30"
+      focus: IGO668
+      blurb: "Eight holds from 14:31, AKJ587's lasting 24 minutes. Then IGO37P and IGO668 go around from runway 12 at 15:53 and 16:06, and both land on the second try."
+    - id: biggest-day-24nov
+      title: "24 November: the month's biggest holding day"
+      start: "2026-11-24T13:00"
+      end: "2026-11-24T15:30"
+      focus: VJT248
+      blurb: "Nine holds and 103 minutes of circling between 13:07 and 15:12. VJT248 holds twice, the second time for 30 minutes, 17 NM out."
+    - id: go-around-igo927
+      title: "IGO927 goes around at runway height"
+      start: "2026-11-08T09:45"
+      end: "2026-11-08T10:35"
+      focus: IGO927
+      blurb: "An A320neo descends to the runway 07 threshold at 10:03, climbs away 2,900 ft, circles back and lands 20 minutes later."
+    - id: low-approaches-bda101
+      title: "Blue Dart 757: three go-arounds, then a landing"
+      start: "2026-11-30T16:20"
+      end: "2026-11-30T17:30"
+      focus: BDA101
+      blurb: "A Boeing 757 freighter flies three approaches to runway 07 at 16:39, 16:56 and 17:08, climbing away each time, and lands at 17:20."

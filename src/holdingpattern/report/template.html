@@ -1,0 +1,329 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{ title }} · {{ period_short }}</title>
+<style>
+.viz-root {
+  color-scheme: light;
+  --page: #f9f9f9; --surface: #ffffff; --ink: #191919; --ink-2: #666666;
+  --grid: #e7e7e7; --axis: #c2c2c2; --border: rgba(11,11,11,0.10);
+  --s1: #257de0; --s2: #f47230; --s3: #00b894; --muted: #cfcfcf;
+  --land: #efefec; --coast: #d4d4cf; --sea: #ffffff; --accent-wash: rgba(37,125,224,0.08);
+}
+@media (prefers-color-scheme: dark) {
+  :root:where(:not([data-theme="light"])) .viz-root {
+    color-scheme: dark;
+    --page: #0b0b0b; --surface: #191919; --ink: #efefef; --ink-2: #9c9c9c;
+    --grid: #303030; --axis: #474747; --border: rgba(255,255,255,0.10);
+    --s1: #338ced; --s2: #e76624; --s3: #00a888; --muted: #474747;
+    --land: #222222; --coast: #353535; --sea: #191919; --accent-wash: rgba(51,140,237,0.12);
+  }
+}
+:root[data-theme="dark"] .viz-root {
+  color-scheme: dark;
+  --page: #0b0b0b; --surface: #191919; --ink: #efefef; --ink-2: #9c9c9c;
+  --grid: #303030; --axis: #474747; --border: rgba(255,255,255,0.10);
+  --s1: #338ced; --s2: #e76624; --s3: #00a888; --muted: #474747;
+  --land: #222222; --coast: #353535; --sea: #191919; --accent-wash: rgba(51,140,237,0.12);
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; }
+body.viz-root { background: var(--page); color: var(--ink); font: 15px/1.55 system-ui, -apple-system, "Segoe UI", sans-serif; }
+.wrap { max-width: 1080px; margin: 0 auto; padding: 36px 20px 72px; }
+header.top { display: flex; justify-content: space-between; gap: 16px; align-items: flex-start; }
+.eyebrow { font-size: 12px; letter-spacing: .08em; text-transform: uppercase; color: var(--ink-2); margin: 0 0 6px; }
+h1 { font-size: 34px; line-height: 1.15; margin: 0 0 8px; letter-spacing: -0.01em; }
+h2 { font-size: 20px; margin: 0 0 4px; letter-spacing: -0.005em; }
+h3 { font-size: 15px; margin: 0 0 2px; }
+.lede { color: var(--ink-2); margin: 0; max-width: 64ch; }
+section { margin-top: 28px; }
+.hero { display: grid; grid-template-columns: auto 1fr; gap: 8px 28px; align-items: end; margin-top: 28px; padding: 24px; background: var(--surface); border: 1px solid var(--border); border-radius: 14px; }
+.hero .fig { font-size: 64px; font-weight: 650; line-height: 1; letter-spacing: -0.02em; }
+.hero .fig small { font-size: 22px; font-weight: 500; color: var(--ink-2); margin-left: 6px; letter-spacing: 0; }
+.hero p { margin: 0; color: var(--ink-2); max-width: 58ch; }
+.kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 12px; margin-top: 12px; }
+.tile { background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 14px 16px; }
+.tile .label { font-size: 13px; color: var(--ink-2); }
+.tile .value { font-size: 26px; font-weight: 620; margin-top: 2px; }
+.tile .note { font-size: 12px; color: var(--ink-2); }
+.card { background: var(--surface); border: 1px solid var(--border); border-radius: 14px; padding: 20px; }
+.card .sub { color: var(--ink-2); font-size: 13px; margin: 0 0 12px; }
+.grid2 { display: grid; grid-template-columns: 1fr; gap: 16px; }
+@media (min-width: 860px) { .grid2 { grid-template-columns: 1fr 1fr; } }
+.legend { display: flex; flex-wrap: wrap; gap: 6px 18px; font-size: 13px; color: var(--ink-2); margin: 0 0 10px; padding: 0; list-style: none; }
+.legend li { display: flex; align-items: center; gap: 8px; }
+.key-line { width: 18px; height: 0; border-top: 2px solid; border-radius: 2px; }
+.key-dot { width: 10px; height: 10px; border-radius: 50%; box-shadow: 0 0 0 2px var(--surface); }
+.k1 { border-color: var(--s1); } .k3 { border-color: var(--s3); } .d2 { background: var(--s2); }
+.tbl-toggle { margin-top: 10px; border: 0; background: none; color: var(--ink-2); font: inherit; font-size: 13px; padding: 4px 0; cursor: pointer; text-decoration: underline; text-underline-offset: 3px; }
+table { width: 100%; border-collapse: collapse; font-size: 13px; margin-top: 8px; }
+th, td { text-align: left; padding: 7px 8px; border-bottom: 1px solid var(--grid); vertical-align: top; }
+th { color: var(--ink-2); font-weight: 560; font-size: 12px; }
+td.n, th.n { text-align: right; font-variant-numeric: tabular-nums; }
+.scroll { overflow-x: auto; }
+.empty { color: var(--ink-2); font-size: 14px; margin: 8px 0 0; }
+.spot { border-left: 3px solid var(--s1); background: linear-gradient(90deg, var(--accent-wash), transparent 60%), var(--surface); }
+.spot ol { margin: 12px 0 0; padding-left: 0; list-style: none; }
+.spot li { display: grid; grid-template-columns: 112px 88px 1fr; gap: 10px; padding: 7px 0; border-bottom: 1px solid var(--grid); font-size: 14px; }
+.spot li .t { color: var(--ink-2); font-variant-numeric: tabular-nums; }
+.spot li .c { font-weight: 600; }
+.stats-inline { display: flex; flex-wrap: wrap; gap: 8px 28px; margin-top: 6px; font-size: 14px; color: var(--ink-2); }
+.stats-inline b { color: var(--ink); font-weight: 620; }
+.notes { color: var(--ink-2); font-size: 13.5px; }
+.notes li { margin: 4px 0; }
+footer { margin-top: 36px; color: var(--ink-2); font-size: 12.5px; }
+a { color: inherit; }
+/* charts */
+svg.chart { width: 100%; height: auto; display: block; font-family: system-ui, -apple-system, "Segoe UI", sans-serif; }
+svg .grid { stroke: var(--grid); stroke-width: 1; }
+svg .axis { stroke: var(--axis); stroke-width: 1; }
+svg .tick { fill: var(--ink-2); font-size: 11.5px; font-variant-numeric: tabular-nums; }
+svg .cat { fill: var(--ink); font-size: 12px; }
+svg .vlabel { fill: var(--ink); font-size: 12px; font-variant-numeric: tabular-nums; }
+svg .bar.s1 { fill: var(--s1); } svg .bar.muted { fill: var(--muted); }
+svg .line.s1 { fill: none; stroke: var(--s1); stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; }
+svg .dot { stroke: var(--surface); stroke-width: 2; }
+svg .dot.s1 { fill: var(--s1); } svg .dot.s2 { fill: var(--s2); }
+svg:not(.map) .mark .dot { opacity: 0; }
+svg:not(.map) .mark:hover .dot, svg:not(.map) .mark:focus .dot { opacity: 1; }
+svg .hit { fill: transparent; }
+svg .hitline { fill: none; stroke: transparent; stroke-width: 14; stroke-linejoin: round; }
+svg .mark { outline: none; cursor: default; }
+svg .mark:hover .bar, svg .mark:focus .bar { filter: brightness(1.15); }
+svg .mark:focus-visible .bar, svg .mark:focus-visible .dot { stroke: var(--ink); stroke-width: 1.5; }
+svg .xhair { stroke: var(--axis); stroke-width: 1; visibility: hidden; }
+svg .sea { fill: var(--sea); }
+svg .land { fill: var(--land); stroke: var(--coast); stroke-width: 1; }
+svg .ring { fill: none; stroke: var(--axis); stroke-width: 1; }
+svg .ringlabel, svg .reflabel { fill: var(--ink-2); font-size: 11px; }
+svg .refapt { fill: var(--ink-2); }
+svg .aptlabel { fill: var(--ink); font-size: 12px; font-weight: 650; }
+svg .runway { stroke: var(--ink); stroke-width: 3; stroke-linecap: round; }
+svg .scale { stroke: var(--ink-2); stroke-width: 2; }
+svg .trk { fill: none; stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; opacity: .8; }
+svg .trk.s1 { stroke: var(--s1); } svg .trk.s3 { stroke: var(--s3); }
+svg .mark:hover .trk, svg .mark:focus .trk { stroke-width: 3.5; opacity: 1; }
+#tip { position: fixed; z-index: 10; pointer-events: none; background: var(--surface); color: var(--ink); border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px; font-size: 12.5px; box-shadow: 0 6px 24px rgba(0,0,0,.12); max-width: 320px; display: flex; flex-direction: column; gap: 2px; }
+#tip strong { font-size: 14px; font-weight: 650; }
+#tip span { color: var(--ink-2); }
+.map-mobile { display: none; }
+@media (max-width: 600px) { .map-desktop { display: none; } .map-mobile { display: block; } h1 { font-size: 27px; } .hero { grid-template-columns: 1fr; } .hero .fig { font-size: 52px; } .spot li { grid-template-columns: 1fr; gap: 0; } }
+@media (forced-colors: active) { svg .trk, svg .bar, svg .dot { forced-color-adjust: none; } }
+</style>
+</head>
+<body class="viz-root">
+<div class="wrap">
+  <header class="top">
+    <div>
+      <p class="eyebrow">The Flight Tech Labs · HoldingPattern</p>
+      <h1>{{ title }}: {{ period }}</h1>
+      <p class="lede">Holding patterns, go-arounds, diversions and arrival delays around {{ airport.name }} ({{ airport.iata }}), reconstructed from open ADS-B transponder data.</p>
+    </div>
+  </header>
+
+  <div class="hero">
+    <div class="fig">{{ k.hold_min | num }}<small>min</small></div>
+    <p>spent circling in {{ k.holds }} holding patterns by {{ k.flights_held }} flights, burning an estimated <b>{{ k.fuel_t | num(1) }}&nbsp;t</b> of fuel (<b>{{ k.co2_t | num(1) }}&nbsp;t&nbsp;CO₂</b>).</p>
+  </div>
+
+  <div class="kpis">
+    <div class="tile"><div class="label">Arrivals tracked</div><div class="value">{{ k.arrivals | num }}</div><div class="note">{{ (k.arrivals / k.n_days) | num }} a day</div></div>
+    <div class="tile"><div class="label">Departures tracked</div><div class="value">{{ k.departures | num }}</div><div class="note">{{ (k.departures / k.n_days) | num }} a day</div></div>
+    <div class="tile"><div class="label">Median extra arrival time</div><div class="value">{{ k.median_add | num(1) }} min</div><div class="note">90th percentile {{ k.p90_add | num(1) }} min</div></div>
+    <div class="tile"><div class="label">Go-arounds</div><div class="value">{{ k.go_arounds }}</div><div class="note">aborted landings</div></div>
+    <div class="tile"><div class="label">Diversions</div><div class="value">{{ k.diversions }}</div><div class="note">suspected, landed elsewhere</div></div>
+    <div class="tile"><div class="label">Main landing runway</div><div class="value">{{ k.runway_main }}</div><div class="note">{{ k.runway_main_share | num }}% of arrivals</div></div>
+  </div>
+
+  <section class="card">
+    <h2>Where aircraft held</h2>
+    <p class="sub">Every holding pattern flown by traffic for {{ airport.iata }}, plus go-arounds and suspected diversions. Rings at 40 and 100 NM from the airport. Hover or tab through a track for details.{% if k.other_holds %} {{ k.other_holds }} holds by traffic for neighbouring airports are left out.{% endif %}</p>
+    <ul class="legend">
+      <li><span class="key-line k1"></span>Holding pattern ({{ k.holds }})</li>
+      <li><span class="key-dot d2"></span>Go-around ({{ k.go_arounds }})</li>
+      <li><span class="key-line k3"></span>Suspected diversion ({{ k.diversions }})</li>
+    </ul>
+    <div class="map-desktop">{{ chart_map | safe }}</div>
+    <div class="map-mobile">{{ chart_map_mobile | safe }}<p class="sub" style="margin-top:8px">Zoomed to 62 NM on small screens; open on a wider screen for the full 100 NM view.</p></div>
+  </section>
+
+  {% if spot %}
+  <section class="card spot">
+    <p class="eyebrow">Spotlight</p>
+    <h2>{{ spot.label }}</h2>
+    <div class="stats-inline">
+      <span><b>{{ spot.arrivals }}</b> arrivals landed</span>
+      <span><b>{{ spot.hold_min | num }}</b> min holding</span>
+      <span>median extra time <b>{{ spot.median_add | num(1) }} min</b> vs <b>{{ spot.baseline_add | num(1) }} min</b> at the same hours on other days</span>
+    </div>
+    {% if spot.events %}
+    <ol>
+      {% for ev in spot.events %}<li><span class="t">{{ ev.when }}</span><span class="c">{{ ev.callsign }}</span><span>{{ ev.what }}</span></li>{% endfor %}
+    </ol>
+    {% else %}<p class="empty">No holds, go-arounds or diversions in this window.</p>{% endif %}
+  </section>
+  {% endif %}
+
+  <section class="grid2">
+    <figure class="card" style="margin:0">
+      <h3>Holding minutes per day</h3>
+      <p class="sub">Total time spent in holding patterns, UTC days</p>
+      {{ chart_hold_daily | safe }}
+      <button class="tbl-toggle" type="button" data-target="t-daily" aria-expanded="false">Show table</button>
+      <div class="scroll" id="t-daily" hidden>
+        <table><thead><tr><th>Day</th><th class="n">Arrivals</th><th class="n">Holding (min)</th><th class="n">Median extra time (min)</th></tr></thead>
+        <tbody>{% for r in tables.daily %}<tr><td>{{ r.day }}</td><td class="n">{{ r.arrivals }}</td><td class="n">{{ r.hold_min | num }}</td><td class="n">{{ r.median_add | num(1) }}</td></tr>{% endfor %}</tbody></table>
+      </div>
+    </figure>
+    <figure class="card" style="margin:0">
+      <h3>Median extra arrival time per day</h3>
+      <p class="sub">Minutes beyond the unimpeded transit from 100 NM to touchdown</p>
+      {{ chart_add_daily | safe }}
+      <button class="tbl-toggle" type="button" data-target="t-daily2" aria-expanded="false">Show table</button>
+      <div class="scroll" id="t-daily2" hidden>
+        <table><thead><tr><th>Day</th><th class="n">Median extra time (min)</th></tr></thead>
+        <tbody>{% for r in tables.daily %}<tr><td>{{ r.day }}</td><td class="n">{{ r.median_add | num(1) }}</td></tr>{% endfor %}</tbody></table>
+      </div>
+    </figure>
+  </section>
+
+  <section class="grid2">
+    <figure class="card" style="margin:0">
+      <h3>Extra arrival time by hour</h3>
+      <p class="sub">Median, by the hour (IST) the flight entered the 100 NM ring. Worst hour highlighted: {{ '%02d' % worst_hour }}:00</p>
+      {{ chart_hour | safe }}
+      <button class="tbl-toggle" type="button" data-target="t-hours" aria-expanded="false">Show table</button>
+      <div class="scroll" id="t-hours" hidden>
+        <table><thead><tr><th>Hour (IST)</th><th class="n">Arrivals</th><th class="n">Median extra time (min)</th></tr></thead>
+        <tbody>{% for r in tables.hours %}<tr><td>{{ '%02d' % r.hour }}:00</td><td class="n">{{ r.n }}</td><td class="n">{{ r.median_add | num(1) }}</td></tr>{% endfor %}</tbody></table>
+      </div>
+    </figure>
+    <figure class="card" style="margin:0">
+      <h3>Holding by airline</h3>
+      <p class="sub">Total holding minutes, top airlines</p>
+      {% if chart_airlines %}{{ chart_airlines | safe }}{% else %}<p class="empty">No holds in this period.</p>{% endif %}
+      <button class="tbl-toggle" type="button" data-target="t-airlines" aria-expanded="false">Show table</button>
+      <div class="scroll" id="t-airlines" hidden>
+        <table><thead><tr><th>Airline</th><th class="n">Holds</th><th class="n">Holding (min)</th><th class="n">Arrivals</th></tr></thead>
+        <tbody>{% for r in tables.airlines %}<tr><td>{{ r.airline }}</td><td class="n">{{ r.holds }}</td><td class="n">{{ r.hold_min | num }}</td><td class="n">{{ r.arrivals }}</td></tr>{% endfor %}</tbody></table>
+      </div>
+    </figure>
+  </section>
+
+  <section class="card">
+    <h2>Longest holds</h2>
+    <p class="sub">Top {{ tables.holds | length }} by duration. Fuel and CO₂ from OpenAP at 90% of maximum landing weight.</p>
+    {% if tables.holds %}
+    <div class="scroll"><table>
+      <thead><tr><th>Start (IST)</th><th>Flight</th><th>Airline</th><th>Type</th><th class="n">Minutes</th><th class="n">Laps</th><th>Shape</th><th class="n">Altitude (ft)</th><th>Where</th><th class="n">Fuel (kg)</th><th class="n">CO₂ (kg)</th></tr></thead>
+      <tbody>{% for r in tables.holds %}<tr><td>{{ r.when }}</td><td>{{ r.callsign }}</td><td>{{ r.airline }}</td><td>{{ r.type }}</td><td class="n">{{ r.minutes }}</td><td class="n">{{ r.laps }}</td><td>{{ r.shape }}</td><td class="n">{{ r.alt }}</td><td>{{ r.where }}</td><td class="n">{{ r.fuel }}</td><td class="n">{{ r.co2 }}</td></tr>{% endfor %}</tbody>
+    </table></div>
+    {% else %}<p class="empty">No holds detected.</p>{% endif %}
+  </section>
+
+  <section class="grid2">
+    <div class="card">
+      <h2>Go-arounds</h2>
+      <p class="sub">Descended below 1,200 ft near a runway at approach speed, then climbed away without landing</p>
+      {% if tables.go_arounds %}
+      <div class="scroll"><table>
+        <thead><tr><th>Time (IST)</th><th>Flight</th><th>Type</th><th>Runway</th><th class="n">Lowest (ft)</th></tr></thead>
+        <tbody>{% for r in tables.go_arounds %}<tr><td>{{ r.when }}</td><td>{{ r.callsign }}</td><td>{{ r.type }}</td><td>{{ r.runway }}</td><td class="n">{{ r.low }}</td></tr>{% endfor %}</tbody>
+      </table></div>
+      {% else %}<p class="empty">None detected.</p>{% endif %}
+    </div>
+    <div class="card">
+      <h2>Suspected diversions</h2>
+      <p class="sub">Set up for {{ airport.iata }} (descending inbound, or holding nearby), then left without landing</p>
+      {% if tables.diversions %}
+      <div class="scroll"><table>
+        <thead><tr><th>Left approach (IST)</th><th>Flight</th><th>Type</th><th>Landed at</th></tr></thead>
+        <tbody>{% for r in tables.diversions %}<tr><td>{{ r.when }}</td><td>{{ r.callsign }}</td><td>{{ r.type }}</td><td>{{ r.to }}</td></tr>{% endfor %}</tbody>
+      </table></div>
+      {% else %}<p class="empty">None detected.</p>{% endif %}
+      {% if tables.emergencies %}
+      <h3 style="margin-top:18px">Emergency codes broadcast</h3>
+      <p class="sub">Transponder emergency codes or status held for at least 30 seconds. Unconfirmed: crews sometimes set these by mistake.</p>
+      <div class="scroll"><table>
+        <thead><tr><th>Time (IST)</th><th>Flight</th><th>Type</th><th>Code</th><th class="n">Minutes</th></tr></thead>
+        <tbody>{% for r in tables.emergencies %}<tr><td>{{ r.when }}</td><td>{{ r.callsign }}</td><td>{{ r.type }}</td><td>{{ r.squawk }}</td><td class="n">{{ r.minutes }}</td></tr>{% endfor %}</tbody>
+      </table></div>
+      {% endif %}
+    </div>
+  </section>
+
+  {% if model %}
+  <section class="card">
+    <h2>Predicting the delay before it happens</h2>
+    <p class="sub">When an arrival crosses 100 NM, the model predicts its extra time to touchdown from live traffic, runway and time of day. Tested on the last {{ model.m.n_test | num }} arrivals of the period, after training on the first {{ model.m.n_train | num }}.</p>
+    <div style="max-width:520px">{{ model.chart | safe }}</div>
+    <div class="stats-inline">
+      <span>Mean absolute error <b>{{ model.m.model.mae_min | num(2) }} min</b></span>
+      <span><b>{{ model.m.mae_improvement_vs_best_baseline_pct | num(1) }}%</b> better than the best baseline</span>
+      {% if model.m.hold_classifier.roc_auc is defined %}<span>Hold prediction ROC AUC <b>{{ model.m.hold_classifier.roc_auc | num(2) }}</b></span>{% endif %}
+    </div>
+    {% if model.importance %}
+    <p class="sub" style="margin-top:14px">What drives the prediction (extra minutes of error when the input is shuffled):
+      {% for fi in model.importance %}<b>{{ fi.label }}</b> {{ fi.value | num(2) }}{% if not loop.last %} · {% endif %}{% endfor %}</p>
+    {% endif %}
+    {% if not model.m.weather_features %}<p class="sub">Weather (METAR) features were not available for this run; load them with <code>hp metar-history</code>.</p>{% endif %}
+  </section>
+  {% endif %}
+
+  <section>
+    <h2>How this works</h2>
+    <ul class="notes">
+      <li><b>Data:</b> aircraft positions from <a href="https://adsb.lol">adsb.lol</a>'s open historical ADS-B archive (ODbL 1.0), streamed per day and filtered to {{ cfg.area.capture_radius_km }} km around {{ airport.iata }}. {{ n_flights | num }} flight legs within 100 NM; airline-style callsigns only, military aircraft excluded.</li>
+      <li><b>Holding patterns:</b> the aircraft's ground track turns through at least {{ cfg.holding.min_turn_deg }}° within {{ (cfg.holding.max_lap_s / 60) | round | int }} minutes while staying inside a {{ cfg.holding.max_lap_diameter_km }} km box and returning near its start; consecutive laps merge into one hold.</li>
+      <li><b>Extra arrival time:</b> EUROCONTROL-style additional ASMA time. Each arrival's transit from the 100 NM ring to touchdown minus an unimpeded reference (20th percentile for the same entry sector, runway and wake class).</li>
+      <li><b>Limits:</b> coverage depends on volunteer receivers, so some flights are partial or missing; fuel figures are model estimates; a "suspected diversion" is inferred from the track, not from airline data.</li>
+    </ul>
+  </section>
+
+  <footer>Generated {{ generated }} by HoldingPattern · The Flight Tech Labs. Flight data © adsb.lol contributors, ODbL 1.0. Basemap: Natural Earth.</footer>
+</div>
+<div id="tip" hidden></div>
+<script>
+(function () {
+  var tip = document.getElementById('tip');
+  function hide(el) {
+    tip.hidden = true;
+    var svg = el && el.ownerSVGElement; var xh = svg && svg.querySelector('.xhair');
+    if (xh) xh.style.visibility = 'hidden';
+  }
+  function show(el, evt) {
+    tip.replaceChildren();
+    var b = document.createElement('strong'); b.textContent = el.getAttribute('data-v') || '';
+    var s = document.createElement('span'); s.textContent = el.getAttribute('data-l') || '';
+    tip.append(b, s); tip.hidden = false;
+    var x, y;
+    if (evt && evt.clientX !== undefined) { x = evt.clientX; y = evt.clientY; }
+    else { var r = el.getBoundingClientRect(); x = r.left + r.width / 2; y = r.top; }
+    var w = tip.offsetWidth, h = tip.offsetHeight;
+    var left = Math.min(window.innerWidth - w - 8, Math.max(8, x + 14));
+    var top = y - h - 12 < 8 ? y + 16 : y - h - 12;
+    tip.style.left = left + 'px'; tip.style.top = top + 'px';
+    var dx = el.getAttribute('data-x');
+    var svg = el.ownerSVGElement; var xh = svg && svg.querySelector('.xhair');
+    if (xh && dx) { xh.setAttribute('x1', dx); xh.setAttribute('x2', dx); xh.style.visibility = 'visible'; }
+  }
+  document.querySelectorAll('.mark').forEach(function (el) {
+    el.addEventListener('pointermove', function (e) { show(el, e); });
+    el.addEventListener('pointerleave', function () { hide(el); });
+    el.addEventListener('focus', function () { show(el); });
+    el.addEventListener('blur', function () { hide(el); });
+  });
+  document.querySelectorAll('.tbl-toggle').forEach(function (btn) {
+    btn.addEventListener('click', function () {
+      var t = document.getElementById(btn.getAttribute('data-target'));
+      var open = t.hidden; t.hidden = !open;
+      btn.setAttribute('aria-expanded', String(open));
+      btn.textContent = open ? 'Hide table' : 'Show table';
+    });
+  });
+})();
+</script>
+</body>
+</html>

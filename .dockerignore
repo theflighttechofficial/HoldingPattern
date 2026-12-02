@@ -1,0 +1,10 @@
+.git
+data/raw
+data/*.duckdb*
+reports
+tests
+**/__pycache__
+*.egg-info
+site
+build
+docs

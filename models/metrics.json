@@ -1,0 +1,90 @@
+{
+  "trained_at": "2026-12-01T06:45:32+00:00",
+  "target": "additional ASMA time from 100 NM (minutes)",
+  "n_train": 4320,
+  "n_test": 1441,
+  "train_period": [
+    "2026-11-01T00:04:54.008903027",
+    "2026-11-23T13:48:11.961626053"
+  ],
+  "test_period": [
+    "2026-11-23T13:50:04.667330027",
+    "2026-11-30T23:13:58.553267002"
+  ],
+  "weather_features": false,
+  "features": [
+    "hour_sin",
+    "hour_cos",
+    "dow",
+    "airborne_100nm",
+    "airborne_40nm",
+    "inbound_100nm",
+    "holding_now",
+    "arrivals_60m",
+    "departures_60m",
+    "recent_add_min",
+    "sector_idx",
+    "wake_heavy",
+    "runway_idx"
+  ],
+  "baseline_median": {
+    "mae_min": 3.035,
+    "rmse_min": 4.495
+  },
+  "baseline_hour_of_day": {
+    "mae_min": 2.868,
+    "rmse_min": 4.225
+  },
+  "model": {
+    "mae_min": 2.439,
+    "rmse_min": 3.682
+  },
+  "mae_improvement_vs_best_baseline_pct": 15.0,
+  "feature_importance": [
+    {
+      "feature": "inbound_100nm",
+      "mae_increase_min": 0.849
+    },
+    {
+      "feature": "hour_cos",
+      "mae_increase_min": 0.07
+    },
+    {
+      "feature": "hour_sin",
+      "mae_increase_min": 0.062
+    },
+    {
+      "feature": "sector_idx",
+      "mae_increase_min": 0.053
+    },
+    {
+      "feature": "arrivals_60m",
+      "mae_increase_min": 0.05
+    },
+    {
+      "feature": "airborne_100nm",
+      "mae_increase_min": 0.047
+    },
+    {
+      "feature": "airborne_40nm",
+      "mae_increase_min": 0.041
+    },
+    {
+      "feature": "recent_add_min",
+      "mae_increase_min": 0.026
+    },
+    {
+      "feature": "dow",
+      "mae_increase_min": 0.008
+    },
+    {
+      "feature": "departures_60m",
+      "mae_increase_min": 0.007
+    }
+  ],
+  "holds_in_data": 98,
+  "hold_classifier": {
+    "roc_auc": 0.777,
+    "test_positives": 22
+  }
+}

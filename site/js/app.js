@@ -1,0 +1,950 @@
+// HoldingPattern website: live view (SSE or simulated), replays, insights, model and about.
+import { MapView } from './map.js';
+import { Timeline, LiveState, PH, distNm, bearing } from './timeline.js';
+import { LiveEngine } from './engine.js';
+
+const $ = (s, el = document) => el.querySelector(s);
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const nf = (v, d = 0) => (v == null || Number.isNaN(v) ? '–' : Number(v).toLocaleString('en-IN', { minimumFractionDigits: d, maximumFractionDigits: d }));
+const signed = (v, d = 1) => (v == null ? '–' : `${v > 0 ? '+' : v < 0 ? '−' : ''}${nf(Math.abs(v), d)}`);
+const PHASE = ['Other', 'Arriving', 'Departing', 'Holding', 'On ground'];
+const PHASE_CLS = ['', 'arr', 'dep', 'hold', ''];
+const COMPASS = ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW'];
+const ICON = {
+  landing: '<path d="M3 17h18M5 13l14-3M15 6l4 4"/>',
+  takeoff: '<path d="M3 19h18M5 15l13-7M14 5l5 2"/>',
+  hold: '<rect x="3" y="8" width="18" height="8" rx="4"/>',
+  hold_start: '<rect x="3" y="8" width="18" height="8" rx="4"/><path d="M17 12h.01"/>',
+  go_around: '<path d="M4 18c4 0 6-3 8-8M12 10l-1 4M12 10l4 1"/><path d="M3 21h18"/>',
+  touch_and_go: '<path d="M4 18c4 0 6-3 8-8M12 10l-1 4M12 10l4 1"/><path d="M3 21h18"/>',
+  suspected_diversion: '<path d="M4 12h12M12 6l6 6-6 6"/><path d="M20 4v16"/>',
+  emergency_squawk: '<path d="M12 3l9 16H3z"/><path d="M12 10v4M12 17v.5"/>',
+  prediction: '<path d="M3 17l5-5 4 4 8-9"/>',
+};
+
+const App = {
+  site: null, meta: null, api: false, view: 'live', map: null,
+  liveKind: 'none', liveState: null, sim: null, liveOK: false,
+  replay: null, selected: null, highlight: null, summary: null, model: null,
+};
+
+// ------------------------------------------------------------------ time in the airport's zone
+let F = {};
+function initFormats(tz) {
+  const o = { timeZone: tz, hourCycle: 'h23' };
+  F = {
+    hm: new Intl.DateTimeFormat('en-GB', { ...o, hour: '2-digit', minute: '2-digit' }),
+    hms: new Intl.DateTimeFormat('en-GB', { ...o, hour: '2-digit', minute: '2-digit', second: '2-digit' }),
+    d: new Intl.DateTimeFormat('en-GB', { timeZone: tz, day: 'numeric', month: 'short' }),
+    dw: new Intl.DateTimeFormat('en-GB', { timeZone: tz, weekday: 'short', day: 'numeric', month: 'short' }),
+    iso: new Intl.DateTimeFormat('en-CA', { timeZone: tz, year: 'numeric', month: '2-digit', day: '2-digit' }),
+    parts: new Intl.DateTimeFormat('en-US', { ...o, year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit' }),
+  };
+  F.zone = tz === 'Asia/Kolkata' ? 'IST' : tz.split('/').pop().replace('_', ' ');
+}
+const hm = ts => F.hm.format(ts * 1000);
+const hms = ts => F.hms.format(ts * 1000);
+const dayLabel = ts => F.d.format(ts * 1000);
+const localDate = ts => F.iso.format(ts * 1000);
+function tzOffset(ts) {
+  const p = Object.fromEntries(F.parts.formatToParts(ts * 1000).map(x => [x.type, x.value]));
+  return Math.round(Date.UTC(+p.year, +p.month - 1, +p.day, +p.hour % 24, +p.minute, +p.second) / 1000 - Math.floor(ts));
+}
+function localMidnight(date) {
+  const [y, m, d] = date.split('-').map(Number);
+  const g = Date.UTC(y, m - 1, d) / 1000;
+  return g - tzOffset(g);
+}
+const secondsOfDay = ts => (((ts + tzOffset(ts)) % 86400) + 86400) % 86400;
+const dateLabel = date => F.dw.format((localMidnight(date) + 43200) * 1000);
+const isoTs = s => Date.parse(/[zZ]|[+-]\d\d:?\d\d$/.test(s) ? s : `${s.slice(0, 23)}Z`) / 1000;
+function rangeLabel(a, b, utc = false) { // "1–23 Nov" or "28 Nov – 3 Dec"; the archive's days are UTC days
+  const da = new Date((a + (utc ? 0 : tzOffset(a))) * 1000), db = new Date((b + (utc ? 0 : tzOffset(b))) * 1000);
+  const mon = d => d.toLocaleString('en-GB', { month: 'short', timeZone: 'UTC' });
+  return mon(da) === mon(db) ? `${da.getUTCDate()}–${db.getUTCDate()} ${mon(db)}` : `${da.getUTCDate()} ${mon(da)} – ${db.getUTCDate()} ${mon(db)}`;
+}
+const trainLabel = () => { const tp = App.meta?.model?.train_period; return tp ? rangeLabel(isoTs(tp[0]), isoTs(tp[1]), true) : 'earlier weeks'; };
+const periodLabel = () => { const sp = App.meta?.summary_period; return sp ? `${rangeLabel(localMidnight(sp[0]) + 3600, localMidnight(sp[1]) + 3600)} ${sp[1].slice(0, 4)}` : ''; };
+
+// ------------------------------------------------------------------ data access
+async function getJSON(path) {
+  const r = await fetch(path, { cache: 'no-cache' });
+  if (!r.ok) throw new Error(`${r.status} ${path}`);
+  return r.json();
+}
+const paths = {
+  meta: () => (App.api ? 'api/meta' : 'data/meta.json'),
+  summary: () => (App.api ? 'api/summary' : 'data/summary.json'),
+  model: () => (App.api ? 'api/model' : 'data/model.json'),
+  replay: id => (App.api ? `api/replays/${encodeURIComponent(id)}` : `data/replays/${encodeURIComponent(id)}.json`),
+  day: d => (App.api ? `api/days/${d}` : `data/days/${d}.json`),
+  live: (d, h) => `data/live/${d}/${String(h).padStart(2, '0')}.json`,
+};
+
+let toastTimer;
+function toast(msg, ms = 2600) {
+  const el = $('#toast');
+  el.textContent = msg; el.hidden = false;
+  clearTimeout(toastTimer);
+  if (ms) toastTimer = setTimeout(() => { el.hidden = true; }, ms);
+}
+
+// ------------------------------------------------------------------ simulated live (static site)
+class SimLive {
+  constructor(site) {
+    this.day = site.demo_day; this.hours = new Set(site.live_hours || []);
+    this.reset();
+  }
+  reset() { this.tl = new Timeline(App.meta.airport); this.loaded = new Set(); this.pending = new Set(); this.dayStart = localMidnight(this.day); this.lastH = null; }
+  T() { return this.dayStart + secondsOfDay(Date.now() / 1000); }
+  async load(h) {
+    if (h < 0 || h > 23 || !this.hours.has(h) || this.loaded.has(h) || this.pending.has(h)) return;
+    this.pending.add(h);
+    try { this.tl.add(await getJSON(paths.live(this.day, h))); this.loaded.add(h); } catch (e) { console.warn(e); } finally { this.pending.delete(h); }
+  }
+  async ensure() {
+    const T = this.T(), h = Math.floor((T - this.dayStart) / 3600);
+    if (this.lastH != null && h < this.lastH) this.reset();
+    this.lastH = h;
+    await this.load(h - 1); await this.load(h);
+    if (T - this.dayStart - h * 3600 > 2400) this.load(h + 1);
+    if (this.loaded.size > 3) this.tl.dropBefore(T - 7200);
+  }
+}
+
+// ------------------------------------------------------------------ live connection
+// Order: Server-Sent Events, then polling (for networks that buffer event streams, such as Cloudflare
+// quick tunnels), then the simulated day when this is a static build. A static build with a live_url
+// keeps retrying the server every minute and switches to the real feed when it answers.
+function liveBase() {
+  if (App.api) return App.site.live ? '' : null;
+  const u = App.site.live_url;
+  return u ? u.replace(/\/*$/, '/') : null;
+}
+
+function connectSSE(base, timeoutMs) {
+  return new Promise(resolve => {
+    let done = false, es;
+    try { es = new EventSource(`${base}api/live/stream`); } catch (e) { resolve(false); return; }
+    const timer = setTimeout(() => { if (!done) { done = true; es.close(); resolve(false); } }, timeoutMs);
+    es.addEventListener('hello', e => {
+      const m = JSON.parse(e.data);
+      App.liveSource = m.source; App.liveState.hello(m); App.liveOK = true; setPill();
+      if (!done) {
+        done = true; clearTimeout(timer); App.transport = 'sse'; resolve(true);
+        // an open stream sends nothing inbound; hosts that sleep idle services (Render free) need a request now and then
+        if (!App.beat) App.beat = setInterval(() => { if (!document.hidden) fetch(`${base}api/health`, { cache: 'no-store' }).catch(() => {}); }, 240000);
+      }
+    });
+    es.addEventListener('tick', e => { App.liveState.tick(JSON.parse(e.data)); if (!App.liveOK) { App.liveOK = true; setPill(); } });
+    es.addEventListener('feed', e => App.liveState.addFeed(JSON.parse(e.data)));
+    es.onerror = () => { if (done && App.liveOK) { App.liveOK = false; setPill(); } };
+  });
+}
+
+async function fetchTimeout(url, ms) {
+  const ctl = new AbortController();
+  const t = setTimeout(() => ctl.abort(), ms);
+  try {
+    const r = await fetch(url, { signal: ctl.signal, cache: 'no-store' });
+    if (!r.ok) throw new Error(`${r.status}`);
+    return await r.json();
+  } finally { clearTimeout(t); }
+}
+
+async function connectPoll(base) {
+  let h;
+  try { h = await fetchTimeout(`${base}api/live/snapshot`, 10000); } catch (e) { return false; }
+  App.liveSource = h.source; App.liveState.hello(h); App.liveOK = true; App.transport = 'poll';
+  let seq = h.tick?.seq ?? -1, feedN = h.feed_n || 0, epoch = h.tick?.epoch;
+  const every = Math.max(1000, (h.snapshot_s || 2) * 1000);
+  const step = async () => {
+    try {
+      const m = await fetchTimeout(`${base}api/live/poll?seq=${seq}&feed=${feedN}`, 8000);
+      if (m.epoch !== epoch) {
+        const n = await fetchTimeout(`${base}api/live/snapshot`, 10000);
+        App.liveState.hello(n); seq = n.tick?.seq ?? -1; feedN = n.feed_n || 0; epoch = n.tick?.epoch;
+      } else {
+        if (m.tick) { App.liveState.tick(m.tick); seq = m.tick.seq; }
+        if (m.feed?.length) App.liveState.addFeed(m.feed);
+        feedN = m.feed_n;
+      }
+      if (!App.liveOK) { App.liveOK = true; setPill(); }
+    } catch (e) { if (App.liveOK) { App.liveOK = false; setPill(); } }
+    setTimeout(step, every);
+  };
+  setTimeout(step, every);
+  return true;
+}
+
+async function connectLive(base) {
+  App.liveState = new LiveState(App.meta.airport);
+  const ok = (await connectSSE(base, App.api ? 12000 : 6000)) || (await connectPoll(base));
+  if (ok) { App.liveKind = 'api'; stopSim(); setPill(); }
+  return ok;
+}
+
+async function startSim(note) {
+  if (App.api || App.sim || !App.site.live || !App.site.demo_day) return false;
+  App.sim = new SimLive(App.site); App.liveKind = 'sim'; App.liveNote = note || '';
+  await App.sim.ensure();
+  App.simTimer = setInterval(() => App.sim && App.sim.ensure(), 5000);
+  return true;
+}
+
+function stopSim() {
+  if (App.simTimer) clearInterval(App.simTimer);
+  App.simTimer = null; App.sim = null; App.liveNote = '';
+}
+
+async function startLive() {
+  const base = liveBase();
+  if (base === null) { if (!(await startSim())) App.liveKind = 'none'; return; }
+  if (await connectLive(base)) return;
+  if (App.api) { // same-origin server not answering yet (warming up): keep trying
+    App.liveKind = 'api'; App.liveOK = false;
+    const again = async () => { if (!(await connectLive(base))) setTimeout(again, 15000); };
+    setTimeout(again, 15000);
+    return;
+  }
+  await startSim('unreachable');
+  const retry = async () => { if (App.liveKind === 'api') return; if (await connectLive(base)) toast('Connected to the live feed'); else setTimeout(retry, 60000); };
+  setTimeout(retry, 60000);
+}
+
+// ------------------------------------------------------------------ "Connect live" on static hosting (Vercel)
+// The site stays static until the visitor presses Connect. Then the page polls this site's /api/live function
+// (one ADS-B snapshot per call) every 5 s and runs the detectors in the browser (engine.js).
+const canConnect = () => !App.api && !!App.site?.live_api;
+const POLL_MS = 5000;
+
+function runwayHeadings() {
+  const out = [];
+  for (const r of App.meta.runways || []) {
+    const [x, y] = r.name.split('/');
+    out.push({ ident: x, heading: bearing(r.a[0], r.a[1], r.b[0], r.b[1]) }, { ident: y, heading: bearing(r.b[0], r.b[1], r.a[0], r.a[1]) });
+  }
+  return out;
+}
+
+function setConnectBtn(state) {
+  const b = $('#connect');
+  b.hidden = !canConnect();
+  b.disabled = state === 'connecting';
+  b.classList.toggle('on', state === 'connected');
+  b.textContent = state === 'connecting' ? 'Connecting…' : state === 'connected' ? 'Disconnect' : 'Connect live';
+  b.setAttribute('aria-pressed', String(state === 'connected'));
+}
+
+async function connectDirect() {
+  if (App.direct || !canConnect()) return;
+  setConnectBtn('connecting');
+  const engine = new LiveEngine(App.meta.airport, runwayHeadings());
+  let snap;
+  try {
+    snap = await fetchTimeout(App.site.live_api, 12000);
+    if (!snap || !Array.isArray(snap.ac)) throw new Error(snap?.error || 'unexpected answer');
+  } catch (e) {
+    setConnectBtn('idle');
+    toast(`Live feed unavailable right now (${e.message}). Still showing the recorded day.`, 6000);
+    return;
+  }
+  const first = engine.ingest(snap);
+  App.liveState = new LiveState(App.meta.airport);
+  App.liveState.hello({ tick: first.tick, trails: {}, feed: first.feed, predictions: [], trail_s: 300, snapshot_s: POLL_MS / 1000 });
+  App.liveSource = { kind: 'live', direct: true, name: snap.source };
+  App.direct = { engine, fails: 0, timer: null, hideTimer: null };
+  stopSim();
+  App.liveKind = 'api'; App.liveOK = true; App.selected = null; App.highlight = null;
+  if (App.replay) closeReplay(false);
+  const step = async () => {
+    const d = App.direct;
+    if (!d) return;
+    try {
+      const s = await fetchTimeout(App.site.live_api, 12000);
+      if (!Array.isArray(s.ac)) throw new Error(s.error || 'unexpected answer');
+      if (App.direct !== d) return;
+      const out = d.engine.ingest(s);
+      App.liveState.tick(out.tick);
+      if (out.feed.length) App.liveState.addFeed(out.feed);
+      d.fails = 0; App.liveSource.name = s.source;
+      if (!App.liveOK) { App.liveOK = true; setPill(); }
+    } catch (e) {
+      if (App.direct !== d) return;
+      d.fails += 1;
+      if (App.liveOK) { App.liveOK = false; setPill(); }
+      if (d.fails >= 4) { disconnectDirect(); toast('Lost the live feed, so this is the recorded day again.', 6000); return; }
+    }
+    d.timer = setTimeout(step, POLL_MS);
+  };
+  App.direct.timer = setTimeout(step, POLL_MS);
+  setConnectBtn('connected'); setPill();
+  if (App.view !== 'live') setView('live');
+  toast(`Live: ${snap.ac.length} aircraft around Chennai right now`);
+}
+
+function disconnectDirect() {
+  const d = App.direct;
+  if (!d) return;
+  clearTimeout(d.timer); clearTimeout(d.hideTimer);
+  App.direct = null; App.liveState = null; App.liveSource = null; App.liveOK = false; App.liveKind = 'none';
+  App.selected = null; App.highlight = null;
+  setConnectBtn('idle');
+  startSim().then(() => setPill());
+}
+
+document.addEventListener('visibilitychange', () => { // don't keep polling for a tab nobody is looking at
+  const d = App.direct;
+  if (!d) { if (!document.hidden && App.pausedHidden) { App.pausedHidden = false; toast('Live feed paused while the tab was hidden. Press Connect live to resume.', 6000); } return; }
+  if (document.hidden) d.hideTimer = setTimeout(() => { disconnectDirect(); App.pausedHidden = true; }, 300000);
+  else clearTimeout(d.hideTimer);
+});
+
+// ------------------------------------------------------------------ sources
+const source = () => (App.replay ? App.replay.tl : App.liveKind === 'api' ? App.liveState : App.liveKind === 'sim' ? App.sim.tl : null);
+function nowT() {
+  if (App.replay) return App.replay.T;
+  if (App.liveKind === 'api') return App.liveState.nowT() || Date.now() / 1000;
+  if (App.liveKind === 'sim') return App.sim.T();
+  return Date.now() / 1000;
+}
+
+function setPill() {
+  const pill = $('#pill'), txt = $('#pill-text');
+  pill.className = 'pill';
+  let label, title = '';
+  if (App.replay) { pill.classList.add('replay'); label = `Replay · ${dayLabel(App.replay.T)}`; title = App.replay.title || ''; }
+  else if (App.liveKind === 'api') {
+    const s = App.liveSource || {};
+    if (!App.liveOK) { pill.classList.add('off'); label = 'Reconnecting'; }
+    else if (s.kind === 'live') { pill.classList.add('live'); label = 'Live'; title = 'Real-time ADS-B feed'; }
+    else { pill.classList.add('sim'); label = `Simulated live · ${s.day ? dayLabel(localMidnight(s.day) + 43200) : ''}`; title = 'A recorded day replayed in step with the clock'; }
+  } else if (App.liveKind === 'sim') { pill.classList.add('sim'); label = `Simulated live · ${dayLabel(App.sim.dayStart + 43200)}`; title = 'A recorded day replayed in step with the clock'; }
+  else { pill.classList.add('off'); label = 'No live feed'; }
+  txt.textContent = label; pill.title = title;
+}
+
+// ------------------------------------------------------------------ views and routing
+function setView(view, push = true) {
+  App.view = view;
+  const main = $('#main');
+  main.dataset.view = view;
+  const isPage = ['insights', 'model', 'about'].includes(view);
+  main.classList.toggle('pageview', isPage);
+  for (const b of document.querySelectorAll('[data-view]')) {
+    if (b.closest('.tabs')) b.setAttribute('aria-selected', String(b.dataset.view === view));
+    if (b.closest('.tabbar')) { if (b.dataset.view === view) b.setAttribute('aria-current', 'page'); else b.removeAttribute('aria-current'); }
+  }
+  $('#page-insights').hidden = view !== 'insights';
+  $('#page-model').hidden = view !== 'model';
+  $('#page-about').hidden = view !== 'about';
+  $('#panel-live').hidden = view !== 'live';
+  $('#panel-replays').hidden = view !== 'replays';
+  if (view === 'live' && App.replay) closeReplay(false);
+  if (view === 'insights') renderInsights();
+  if (view === 'model') renderModel();
+  if (view === 'about') renderAbout();
+  if (view === 'replays') renderReplaysList(true);
+  if (!isPage) { App.map.resize(); App.map.dirty = true; }
+  lastPanelKey = '';
+  if (push) history.replaceState(null, '', `#${view}`);
+}
+
+// Hash routes are plain names (letters, digits, hyphens) so they survive hosts that only pass #name:
+// #live #replays #insights #model #about #replay-<id> #day-YYYY-MM-DD
+function route() {
+  const h = decodeURIComponent(location.hash.slice(1));
+  let m;
+  if ((m = h.match(/^replay-([a-z0-9-]+)$/))) { setView('replays', false); openReplay({ kind: 'featured', id: m[1] }); return; }
+  if ((m = h.match(/^day-(\d{4}-\d{2}-\d{2})$/))) { setView('replays', false); openReplay({ kind: 'day', date: m[1] }); return; }
+  setView(['live', 'replays', 'insights', 'model', 'about'].includes(h) ? h : 'live', false);
+}
+
+// ------------------------------------------------------------------ replays
+async function openReplay({ kind, id, date, t, focus }) {
+  let doc, title, blurb, spec;
+  try {
+    toast('Loading replay…', 0);
+    if (kind === 'featured') {
+      spec = App.meta.featured.find(f => f.id === id);
+      if (!spec) throw new Error('unknown replay');
+      doc = await getJSON(paths.replay(id));
+      title = spec.title; blurb = spec.blurb; focus = focus || spec.focus;
+    } else {
+      doc = await getJSON(paths.day(date));
+      title = `${dateLabel(date)} · whole day`; blurb = '';
+    }
+    $('#toast').hidden = true;
+  } catch (e) {
+    toast(App.api ? 'That replay is not available on this server.' : 'That replay is not part of this static build.');
+    return;
+  }
+  const tl = new Timeline(App.meta.airport);
+  tl.add(doc);
+  App.replay = { tl, kind, id, date: date || spec?.date, T: Math.max(tl.start, Math.min(tl.end, t ?? tl.start)), playing: true,
+    speed: kind === 'featured' ? 30 : 60, title, blurb, focus, focusIcao: focus ? tl.byCallsign.get(focus) : null };
+  App.selected = null;
+  App.map.focusLabels = new Set(focus ? [focus] : []);
+  $('#speed').value = String(App.replay.speed);
+  $('#player').hidden = false;
+  $('#pp').classList.remove('paused'); $('#pp').setAttribute('aria-label', 'Pause');
+  renderTicks();
+  if (App.view !== 'replays') setView('replays', false);
+  renderReplaysList(true);
+  setPill();
+  const hash = kind === 'featured' ? `#replay-${id}` : `#day-${date}`;
+  history.replaceState(null, '', hash);
+  const ft = App.replay.focusIcao && tl.tracks.get(App.replay.focusIcao);
+  if (kind === 'day' && t && ft) {
+    const s = tl.sample(ft, App.replay.T) || tl.sample(ft, Math.max(ft.t0, Math.min(ft.t1, App.replay.T + 300)));
+    if (s) App.map.centerOn(s.lat, s.lon, 1.2);
+  }
+}
+
+function closeReplay(goLive = true) {
+  App.replay = null; App.highlight = null; App.selected = null;
+  App.map.focusLabels = new Set();
+  $('#player').hidden = true;
+  setPill(); renderReplaysList(true);
+  if (goLive) setView('live');
+}
+
+function renderTicks() {
+  const r = App.replay, el = $('#ticks');
+  if (!r) { el.innerHTML = ''; return; }
+  const span = r.tl.end - r.tl.start;
+  el.innerHTML = r.tl.eventMarks().map(m => `<span class="${m.kind === 'hold' ? '' : m.kind}" style="left:${((m.t - r.tl.start) / span) * 100}%"></span>`).join('');
+}
+
+function syncPlayer() {
+  const r = App.replay;
+  if (!r) return;
+  const span = r.tl.end - r.tl.start;
+  if (!seeking) $('#seek').value = String(Math.round(((r.T - r.tl.start) / span) * 1000));
+  $('#ptime').textContent = `${dayLabel(r.T)} ${hm(r.T)}`;
+}
+let seeking = false;
+
+// ------------------------------------------------------------------ panels
+let lastPanelKey = '';
+const panelCache = new Map();
+function put(el, html) { if (panelCache.get(el) !== html) { el.innerHTML = html; panelCache.set(el, html); } }
+
+function kpiTiles(k) {
+  const add = k.recent_add_min;
+  return `<div class="kpis">
+    <div class="kpi"><div class="v">${nf(k.airborne_100nm)}</div><div class="l">Airborne within 100 NM</div></div>
+    <div class="kpi hold"><div class="v">${nf(k.holding_now)}</div><div class="l">Holding now</div></div>
+    <div class="kpi"><div class="v">${k.arr_runway ? esc(k.arr_runway) : '–'}</div><div class="l">Arrival runway</div></div>
+    <div class="kpi"><div class="v">${nf(k.arrivals_60m)}</div><div class="l">${k.session_min != null && k.session_min < 60 ? 'Arrivals since you connected' : 'Arrivals, last hour'}</div></div>
+    <div class="kpi"><div class="v">${nf(k.departures_60m)}</div><div class="l">${k.session_min != null && k.session_min < 60 ? 'Departures since you connected' : 'Departures, last hour'}</div></div>
+    ${k.session_min != null
+      ? `<div class="kpi"><div class="v">${nf(k.session_min)}<small>min</small></div><div class="l">Connected</div></div>`
+      : `<div class="kpi"><div class="v">${add == null ? '–' : signed(add)}<small>${add == null ? '' : 'min'}</small></div><div class="l">Extra arrival time, median 45 min</div></div>`}
+  </div>`;
+}
+
+function dirWord(lat, lon) {
+  const apt = App.meta.airport;
+  const d = distNm(apt.lat, apt.lon, lat, lon);
+  if (d < 2) return `at ${apt.iata}`;
+  return `${nf(d)} NM ${COMPASS[Math.round(bearing(apt.lat, apt.lon, lat, lon) / 45) % 8]} of ${apt.iata}`;
+}
+
+function holdRows(holds, T) {
+  if (!holds.length) return '<p class="empty">No aircraft holding.</p>';
+  return `<ul class="list">${holds.map(h => `<li><button class="row" data-act="sel" data-i="${esc(h.i)}" data-c="${esc(h.c)}">
+    <span class="ic hold"><svg viewBox="0 0 24 24">${ICON.hold}</svg></span>
+    <span class="main"><div class="t1">${esc(h.c || h.i)}</div><div class="t2">since ${hm(h.s)} · ${h.alt ? `${nf(Math.round(h.alt / 100) * 100)} ft` : ''}${h.lat != null ? ` · ${dirWord(h.lat, h.lon)}` : h.dist != null ? ` · ${nf(h.dist)} NM out` : ''}</div></span>
+    <span class="side"><b>${nf(Math.max(0, (T - h.s) / 60))}</b> min</span></button></li>`).join('')}</ul>`;
+}
+
+function predRows(preds) {
+  if (!preds.length) return '<p class="empty">No arrival has crossed 100 NM yet.</p>';
+  const max = Math.max(5, ...preds.map(p => Math.abs(p.pred || 0)), ...preds.map(p => Math.abs(p.actual || 0)));
+  return `<ul class="list">${preds.slice(0, 10).map(p => `<li><button class="row" data-act="sel" data-c="${esc(p.c)}" data-i="${esc(p.i || '')}">
+    <span class="ic"><svg viewBox="0 0 24 24">${ICON.prediction}</svg></span>
+    <span class="main"><div class="t1">${esc(p.c)} <span class="chip">${esc(p.a || p.t || '')}</span></div>
+      <div class="t2">at 100 NM ${hm(p.ts)}${p.prob != null ? ` · ${nf(p.prob * 100)}% chance of holding` : ''}</div>
+      <div class="bar"><i style="width:${Math.max(2, (Math.max(0, p.pred || 0) / max) * 100)}%"></i></div></span>
+    <span class="side">predicted <b>${signed(p.pred)}</b><br>${p.actual != null ? `actual <b>${signed(p.actual)}</b>` : 'not landed'}</span></button></li>`).join('')}</ul>`;
+}
+
+function feedText(it) {
+  const c = `<b>${esc(it.c || it.i || '')}</b>`;
+  switch (it.kind) {
+    case 'landing': return [`${c} landed${it.rw ? ` on ${esc(it.rw)}` : ''}`, 'arr'];
+    case 'takeoff': return [`${c} took off${it.rw ? ` from ${esc(it.rw)}` : ''}`, 'dep'];
+    case 'hold_start': return [`${c} started holding${it.alt ? ` at ${nf(Math.round(it.alt / 100) * 100)} ft` : ''}${it.dist ? `, ${nf(it.dist)} NM out` : ''}`, 'hold'];
+    case 'hold': return [`${c} held ${nf(it.min, 1)} min${it.laps ? `, ${it.laps} lap${it.laps === 1 ? '' : 's'}` : ''}`, 'hold'];
+    case 'go_around': return [`${c} went around${it.rw ? ` on ${esc(it.rw)}` : ''}`, 'ink'];
+    case 'touch_and_go': return [`${c} touch-and-go${it.rw ? ` on ${esc(it.rw)}` : ''}`, 'ink'];
+    case 'suspected_diversion': return [`${c} left the approach${it.to ? ` for ${esc(it.to)}` : ''} (suspected diversion)`, 'ink'];
+    case 'emergency_squawk': return [`${c} squawked ${esc(it.squawk || 'emergency')}`, 'crit'];
+    case 'prediction': return [`${c} crossed 100 NM · predicted ${signed(it.pred)} min`, ''];
+    default: return [`${c} ${esc(it.kind)}`, ''];
+  }
+}
+
+function feedRows(items) {
+  if (!items.length) return '<p class="empty">Nothing yet.</p>';
+  return `<ul class="list">${items.map(it => {
+    const [txt, cls] = feedText(it);
+    return `<li><button class="row" data-act="feed" data-i="${esc(it.i || '')}" data-c="${esc(it.c || '')}" data-s="${it.s}" data-k="${esc(it.kind)}">
+      <span class="ic ${cls}"><svg viewBox="0 0 24 24">${ICON[it.kind] || ICON.prediction}</svg></span>
+      <span class="main"><div class="t1" style="font-weight:450">${txt}</div></span>
+      <span class="side">${hm(it.s)}</span></button></li>`;
+  }).join('')}</ul>`;
+}
+
+function liveBanner() {
+  if (App.liveKind === 'api' && App.liveSource?.direct) {
+    const m = App.liveState?.state?.session_min ?? 0;
+    return `<div class="banner live"><b>Live.</b> Real aircraft from ${esc(App.liveSource.name || 'ADS-B')} every 5 seconds. Holds, landings, take-offs and go-arounds are detected in your browser from the moment you connected (${m} min ago). Model predictions run in Replays and on the Model tab. <button class="btn" data-act="disconnect">Disconnect</button></div>`;
+  }
+  if (App.liveKind === 'sim' && canConnect()) {
+    return `<div class="banner"><b>Recorded day.</b> This replays ${esc(dateLabel(App.sim.day))} in step with the clock in Chennai (${F.zone}). Press Connect for the aircraft flying right now. <button class="btn primary" data-act="connect">Connect live</button></div>`;
+  }
+  if (App.liveKind === 'sim') {
+    const why = App.liveNote === 'unreachable' ? 'The live server is not answering right now (retrying every minute), so this' : 'This static copy';
+    return `<div class="banner"><b>Simulated live.</b> ${why} replays ${esc(dateLabel(App.sim.day))} in step with the clock in Chennai (${F.zone}), through the same detectors and model as the live server.${App.liveNote ? '' : ' Real-time data needs the server (<code>hp serve --live adsblol</code>).'}</div>`;
+  }
+  if (App.liveKind === 'api' && App.liveSource?.kind === 'replay') {
+    return `<div class="banner"><b>Simulated live.</b> This server replays a recorded day in step with the clock. Start it with <code>--live adsblol</code> for real-time data.</div>`;
+  }
+  if (App.liveKind === 'none') return '<div class="banner"><b>No live feed on this server.</b> Replays, insights and the model still work.</div>';
+  return '';
+}
+
+function sectionHead(title, note) { return `<div class="ph"><h2>${title}</h2>${note ? `<small>${note}</small>` : ''}</div>`; }
+
+function renderSel(T, frame, s) {
+  const el = $('#sel');
+  const icao = App.selected;
+  if (!icao) { if (!el.hidden) { el.hidden = true; put(el, ''); } return; }
+  const a = frame.find(x => x.i === icao);
+  const pred = s.predsAt(T).find(p => (p.i && p.i === icao) || (a && p.c === a.c));
+  const hold = s.holdsAt(T).find(h => h.i === icao);
+  el.hidden = false;
+  if (!a) {
+    const cs = s.tracks?.get(icao)?.c || s.ac?.get(icao)?.anchor?.c || icao;
+    put(el, `<div class="sel-h"><h3>${esc(cs)}</h3><span class="chip">Not in view</span><button class="x" data-act="unsel" aria-label="Clear selection">&times;</button></div><p class="sel-sub">This aircraft is outside the area or between positions right now.</p>`);
+    return;
+  }
+  let vr = a.vr;
+  if (vr == null && App.replay) {
+    const tr = App.replay.tl.tracks.get(icao);
+    const p0 = tr && App.replay.tl.sample(tr, T - 30);
+    if (p0 && p0.alt != null && a.alt != null) vr = (a.alt - p0.alt) * 2;
+  }
+  const prof = s.profile(icao, T).filter(p => p[1] != null);
+  const facts = `<div class="facts">
+    <div><b>${a.ph === PH.GROUND ? 'Ground' : a.alt == null ? '–' : `${nf(Math.round(a.alt / 100) * 100)} ft`}</b><span>Altitude</span></div>
+    <div><b>${a.gs == null ? '–' : `${nf(a.gs)} kt`}</b><span>Ground speed</span></div>
+    <div><b>${a.trk == null ? '–' : `${String(Math.round(a.trk) % 360).padStart(3, '0')}°`}</b><span>Track</span></div>
+    <div><b>${vrText(vr, a.ph)}</b><span>ft/min</span></div></div>`;
+  const predLine = pred ? `<p class="pred">Model at 100 NM (${hm(pred.ts)}): <b>${signed(pred.pred)} min</b> extra${pred.prob != null ? `, ${nf(pred.prob * 100)}% chance of holding` : ''}${pred.actual != null ? ` · actual <b>${signed(pred.actual)} min</b>` : ''}.</p>` : '';
+  const holdLine = hold ? `<p class="pred">Holding since ${hm(hold.s)} (${nf((T - hold.s) / 60)} min)${hold.alt ? `, around ${nf(Math.round(hold.alt / 100) * 100)} ft` : ''}.</p>` : '';
+  put(el, `<div class="sel-h"><h3>${esc(a.c || a.i)}</h3><span class="chip ${PHASE_CLS[a.ph]}">${PHASE[a.ph]}</span><button class="x" data-act="unsel" aria-label="Clear selection">&times;</button></div>
+    <p class="sel-sub">${[a.a, a.t, dirWord(a.lat, a.lon)].filter(Boolean).map(esc).join(' · ')}</p>${facts}${spark(prof, T)}${holdLine}${predLine}`);
+}
+
+function vrText(vr, ph) {
+  if (vr == null || ph === PH.GROUND) return '–';
+  const r = Math.round(vr / 50) * 50;
+  return r === 0 ? '0' : `${r > 0 ? '+' : '−'}${nf(Math.abs(r))}`;
+}
+
+function spark(prof, T) {
+  if (prof.length < 3) return '';
+  const W = 320, H = 44, t0 = prof[0][0], t1 = Math.max(T, prof[prof.length - 1][0]);
+  const amax = Math.max(1000, ...prof.map(p => p[1]));
+  const x = t => ((t - t0) / Math.max(1, t1 - t0)) * (W - 2) + 1, y = v => H - 2 - (v / amax) * (H - 6);
+  const line = prof.map((p, k) => `${k ? 'L' : 'M'}${x(p[0]).toFixed(1)},${y(p[1]).toFixed(1)}`).join('');
+  const area = `${line}L${x(prof[prof.length - 1][0]).toFixed(1)},${H - 2}L${x(prof[0][0]).toFixed(1)},${H - 2}Z`;
+  return `<svg class="spark" viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" role="img" aria-label="Altitude from ${hm(t0)} to ${hm(t1)}, up to ${nf(amax)} ft">
+    <path class="a" d="${area}"/><path class="l" d="${line}" vector-effect="non-scaling-stroke"/><line x1="0" x2="${W}" y1="${H - 2}" y2="${H - 2}" vector-effect="non-scaling-stroke"/></svg>
+    <div class="spark-x"><span>${hm(t0)}</span><span>altitude, max ${nf(Math.round(amax / 100) * 100)} ft</span><span>${hm(t1)}</span></div>`;
+}
+
+function renderLivePanel(T, frame, s) {
+  const el = $('#panel-live');
+  if (!s) { put(el, liveBanner() || '<p class="empty">Connecting…</p>'); return; }
+  const k = s.kpisAt(T, frame);
+  put(el, `${liveBanner()}
+    <section>${sectionHead('Right now', `${hms(T)} ${F.zone}`)}${kpiTiles(k)}</section>
+    <section class="card">${sectionHead('Holding now')}${holdRows(s.holdsAt(T), T)}</section>
+    ${App.liveSource?.direct ? '' : `<section class="card">${sectionHead('Arrivals · predicted extra time', 'minutes')}${predRows(s.predsAt(T))}</section>`}
+    <section class="card">${sectionHead('Feed')}${feedRows(s.feedAt(T, 30))}</section>`);
+}
+
+function featuredCards() {
+  return App.meta.featured.map(f => `<button class="feat ${App.replay?.id === f.id ? 'on' : ''}" data-act="featured" data-id="${esc(f.id)}">
+    <span class="d">${esc(dateLabel(f.date))} · ${hm(f.start)}–${hm(f.end)}</span><h3>${esc(f.title)}</h3><p>${esc(f.blurb)}</p></button>`).join('');
+}
+
+function dayButtons() {
+  const days = App.meta.days || [];
+  if (!days.length) return '<p class="empty">No recorded days.</p>';
+  return `<div class="days">${days.map(d => `<button class="day ${App.replay?.kind === 'day' && App.replay.date === d.date ? 'on' : ''}" data-act="day" data-date="${d.date}">
+    <b>${esc(dateLabel(d.date))}</b><span>${nf(d.arrivals)} arrivals</span><span>${d.holds} hold${d.holds === 1 ? '' : 's'}${d.go_arounds ? ` · ${d.go_arounds} GA` : ''}</span></button>`).join('')}</div>`;
+}
+
+function renderReplaysList(force) {
+  const el = $('#panel-replays');
+  if (!App.meta) return;
+  if (force) panelCache.delete(el);
+  const r = App.replay;
+  let head = '';
+  if (r) {
+    const evs = r.tl.events.filter(e => e.type !== 'emergency_squawk');
+    const oos = App.meta.model?.train_period ? r.tl.start > isoTs(App.meta.model.train_period[1]) : null;
+    head = `<section class="card"><p class="eyebrow">${r.kind === 'featured' ? 'Featured replay' : 'Day replay'} · ${esc(dateLabel(localDate(r.tl.start)))}</p>
+      <h2 style="margin:0 0 4px">${esc(r.title)}</h2>${r.blurb ? `<p class="note">${esc(r.blurb)}</p>` : ''}
+      ${r.tl.preds.length ? `<p class="note" style="margin-top:6px">Predictions come from the model trained on ${trainLabel()}; ${oos ? 'this replay is after that, so they are out-of-sample.' : 'this replay falls inside the training period, so treat them as in-sample.'}</p>` : ''}
+      ${evs.length ? `<div style="margin-top:10px">${sectionHead('Jump to', `${evs.length} event${evs.length === 1 ? '' : 's'}`)}<ul class="list">${evs.map(e => {
+        const [txt, cls] = feedText(e.type === 'hold' ? { kind: 'hold', c: e.c, min: e.min, laps: e.laps } : { kind: e.type, c: e.c, rw: e.rw, to: e.to });
+        return `<li><button class="row" data-act="jump" data-s="${e.s}" data-i="${esc(e.i)}" data-k="${esc(e.type)}"><span class="ic ${cls}"><svg viewBox="0 0 24 24">${ICON[e.type] || ICON.prediction}</svg></span><span class="main"><div class="t1" style="font-weight:450">${txt}</div></span><span class="side">${hm(e.s)}</span></button></li>`;
+      }).join('')}</ul></div>` : ''}</section>
+      <section id="replay-live"></section>`;
+  }
+  put(el, `${head}
+    <section>${sectionHead(r ? 'More replays' : 'Featured replays', periodLabel())}${featuredCards()}</section>
+    <section>${sectionHead('Any recorded day', 'whole day, 00:00–24:00')}${dayButtons()}</section>`);
+}
+
+function renderReplayLive(T, frame) {
+  const el = $('#replay-live');
+  if (!el || !App.replay) return;
+  const s = App.replay.tl;
+  const html = `<section>${sectionHead('At this moment', `${hm(T)} ${F.zone}`)}${kpiTiles(s.kpisAt(T, frame))}</section>
+    <section class="card" style="margin-top:14px">${sectionHead('Holding now')}${holdRows(s.holdsAt(T), T)}</section>
+    ${s.preds.length ? `<section class="card" style="margin-top:14px">${sectionHead('Arrivals · predicted extra time', 'minutes')}${predRows(s.predsAt(T))}</section>` : ''}
+    <section class="card" style="margin-top:14px">${sectionHead('Feed')}${feedRows(s.feedAt(T, 20))}</section>`;
+  put(el, html);
+}
+
+// ------------------------------------------------------------------ panel interactions
+function selectByCallsign(c, i) {
+  const s = source();
+  if (i && s && (s.tracks?.has(i) || s.ac?.has(i))) return i;
+  if (c && s?.byCallsign) return s.byCallsign.get(c) || null;
+  if (c && s?.ac) { for (const st of s.ac.values()) if (st.anchor.c === c) return st.anchor.i; }
+  return i || null;
+}
+
+function onPanelClick(e) {
+  const b = e.target.closest('[data-act]');
+  if (!b) return;
+  const act = b.dataset.act;
+  if (act === 'connect') { connectDirect(); return; }
+  if (act === 'disconnect') { disconnectDirect(); return; }
+  if (act === 'unsel') { App.selected = null; App.highlight = null; if (App.replay) App.replay.focusCleared = true; return; }
+  if (act === 'featured') { openReplay({ kind: 'featured', id: b.dataset.id }); return; }
+  if (act === 'day') { openReplay({ kind: 'day', date: b.dataset.date }); return; }
+  if (act === 'replay-at') { openReplay({ kind: 'day', date: localDate(+b.dataset.s), t: +b.dataset.s - 300, focus: b.dataset.c }); return; }
+  if (act === 'jump' && App.replay) {
+    App.replay.T = Math.max(App.replay.tl.start, +b.dataset.s - (b.dataset.k === 'hold' ? 60 : 240));
+    App.selected = b.dataset.i || null;
+    const ev = App.replay.tl.events.find(x => x.i === b.dataset.i && Math.abs(x.s - +b.dataset.s) < 1);
+    showEvent(ev);
+    return;
+  }
+  const icao = selectByCallsign(b.dataset.c, b.dataset.i);
+  App.selected = icao;
+  if (act === 'feed') {
+    const s = source();
+    const pool = s?.events || (s?.feed || []).map(x => ({ ...x, type: x.kind }));
+    const ev = pool.find(x => x.i === b.dataset.i && Math.abs(x.s - +b.dataset.s) < 1 && (x.path || x.lat != null));
+    if (ev) showEvent(ev);
+  }
+  const s = source();
+  const a = s && s.frame(nowT()).find(x => x.i === icao);
+  if (a) App.map.centerOn(a.lat, a.lon);
+}
+
+function showEvent(ev) {
+  if (!ev) return;
+  if (ev.path?.length) {
+    App.highlight = { pts: ev.path.map(p => [p[0], p[1]]), color: ev.type === 'hold' ? 'hold' : 'ink', dash: ev.type === 'suspected_diversion' ? [6, 5] : null, width: 3, alpha: 0.55 };
+    const mid = ev.path[Math.floor(ev.path.length / 2)];
+    App.map.centerOn(mid[0], mid[1]);
+  } else if (ev.lat != null) {
+    App.highlight = { pts: [[ev.lat, ev.lon], [ev.lat, ev.lon]], marker: [ev.lat, ev.lon], color: 'ink' };
+    App.map.centerOn(ev.lat, ev.lon, 3);
+  }
+}
+
+// ------------------------------------------------------------------ insights page
+async function renderInsights() {
+  const el = $('#page-insights');
+  if (App.summary === null) {
+    el.innerHTML = '<div class="wrap"><p class="empty">Loading insights…</p></div>';
+    try { App.summary = await getJSON(paths.summary()); } catch (e) { el.innerHTML = '<div class="wrap"><p class="empty">Insights are not available.</p></div>'; App.summary = undefined; return; }
+  }
+  const S = App.summary;
+  if (!S || el.dataset.done) return;
+  const k = S.k, md = S.map_data || { holds: [], go_arounds: [], diversions: [] };
+  const replayBtn = (s, c) => `<button class="btn" data-act="replay-at" data-s="${s}" data-c="${esc(c)}" aria-label="Replay ${esc(c)} at ${hm(s)}">▶ Replay</button>`;
+  const holds = [...md.holds].sort((a, b) => b.min - a.min).slice(0, 15);
+  el.innerHTML = `<div class="wrap">
+    <p class="eyebrow">Insights · ${esc(S.period)}</p>
+    <h1>${nf(k.holds)} holds and ${nf(k.hold_min)} minutes of circling over Chennai</h1>
+    <p class="lede">${nf(k.arrivals)} arrivals and ${nf(k.departures)} departures in ${k.n_days} days. The median arrival needed ${nf(k.median_add, 1)} extra minutes between 100 NM and touchdown; one in ten needed more than ${nf(k.p90_add, 1)}. Runway ${esc(k.runway_main)} handled ${nf(k.runway_main_share)}% of landings.</p>
+    <div class="grid g4">
+      <div class="tile"><div class="label">Arrivals</div><div class="fig">${nf(k.arrivals)}</div><div class="sub">${nf(k.departures)} departures</div></div>
+      <div class="tile"><div class="label">Holding patterns</div><div class="fig">${nf(k.holds)}</div><div class="sub">${nf(k.flights_held)} flights held</div></div>
+      <div class="tile"><div class="label">Time holding</div><div class="fig">${nf(k.hold_min)}<small>min</small></div><div class="sub">${nf(k.fuel_t, 1)} t fuel · ${nf(k.co2_t, 1)} t CO₂</div></div>
+      <div class="tile"><div class="label">Go-arounds · diversions</div><div class="fig">${nf(k.go_arounds)} · ${nf(k.diversions)}</div><div class="sub">${md.diversions.length === 1 ? `${esc(md.diversions[0].c)} diverted${md.diversions[0].to ? ` to ${esc(md.diversions[0].to)}` : ''}` : `${nf(k.go_arounds)} go-arounds, ${nf(k.diversions)} suspected diversions`}</div></div>
+    </div>
+    <section class="card" style="margin-top:14px">
+      <h2>Where aircraft held</h2>
+      <p class="sub">Every holding pattern flown by traffic for ${esc(App.meta.airport.iata)}, plus go-arounds and suspected diversions. Rings at 40 and 100 NM. Hover a track for details, or open a replay from the tables below.</p>
+      <ul class="legend" style="margin-bottom:10px"><li><i class="k-hold"></i>Holding pattern (${nf(k.holds)})</li><li><i style="background:var(--ink)"></i>Go-around (${nf(k.go_arounds)})</li><li><i style="background:var(--ink-2)"></i>Suspected diversion (${nf(k.diversions)})</li></ul>
+      <div class="imap map-desk">${S.chart_map}</div><div class="imap map-mob">${S.chart_map_mobile}</div>
+    </section>
+    <div class="grid g2">
+      <section class="card"><h2>Holding minutes per day</h2><p class="sub">Total time in holding patterns, UTC days</p>${S.chart_hold_daily}</section>
+      <section class="card"><h2>Median extra arrival time per day</h2><p class="sub">Minutes beyond the unimpeded transit from 100 NM to touchdown</p>${S.chart_add_daily}</section>
+      <section class="card"><h2>Extra arrival time by hour</h2><p class="sub">Median, by the hour (${F.zone}) the flight crossed 100 NM. Worst hour: ${String(S.worst_hour).padStart(2, '0')}:00</p>${S.chart_hour}</section>
+      <section class="card"><h2>Holding by airline</h2><p class="sub">Total holding minutes, top airlines</p>${S.chart_airlines}</section>
+    </div>
+    <section class="card" style="margin-top:14px"><h2>Longest holds</h2><p class="sub">Top ${holds.length} by duration. Fuel from OpenAP at 90% of maximum landing weight.</p>
+      <div class="tbl"><table><thead><tr><th>When (${F.zone})</th><th>Flight</th><th>Type</th><th>Minutes</th><th>Laps</th><th>Altitude</th><th>Distance</th><th>Fuel</th><th></th></tr></thead><tbody>
+      ${holds.map(h => `<tr><td>${dayLabel(h.s)} ${hm(h.s)}</td><td><b>${esc(h.c)}</b><br><span class="note">${esc(h.a || '')}</span></td><td>${esc(h.t || '')}</td><td>${nf(h.min, 1)}</td><td>${h.laps ?? '–'}</td><td>${h.alt ? nf(h.alt) + ' ft' : '–'}</td><td>${nf(h.dist)} NM</td><td>${h.fuel ? nf(h.fuel) + ' kg' : '–'}</td><td>${replayBtn(h.s, h.c)}</td></tr>`).join('')}
+      </tbody></table></div></section>
+    <div class="grid g2">
+      <section class="card"><h2>Go-arounds</h2><p class="sub">Descended below 1,200 ft near a runway at approach speed, then climbed away without landing</p>
+        <div class="tbl"><table><thead><tr><th>When</th><th>Flight</th><th>Runway</th><th></th></tr></thead><tbody>
+        ${md.go_arounds.map(g => `<tr><td>${dayLabel(g.s)} ${hm(g.s)}</td><td><b>${esc(g.c)}</b> <span class="note">${esc(g.t || '')}${g.kind === 'touch_and_go' ? ' · touch-and-go' : ''}</span></td><td>${esc(g.rw || '–')}</td><td>${replayBtn(g.s, g.c)}</td></tr>`).join('') || '<tr><td colspan="4" class="note">None</td></tr>'}
+        </tbody></table></div></section>
+      <section class="card"><h2>Suspected diversions</h2><p class="sub">Set up for ${esc(App.meta.airport.iata)}, then left without landing</p>
+        <div class="tbl"><table><thead><tr><th>When</th><th>Flight</th><th>To</th><th></th></tr></thead><tbody>
+        ${md.diversions.map(d => `<tr><td>${dayLabel(d.s)} ${hm(d.s)}</td><td><b>${esc(d.c)}</b> <span class="note">${esc(d.t || '')}</span></td><td>${esc(d.to || '?')}</td><td>${replayBtn(d.s, d.c)}</td></tr>`).join('') || '<tr><td colspan="4" class="note">None</td></tr>'}
+        </tbody></table></div></section>
+    </div>
+    <p class="note" style="margin-top:18px">${esc(App.meta.attribution)}</p>
+  </div>`;
+  el.dataset.done = '1';
+  bindChartTips(el);
+}
+
+// ------------------------------------------------------------------ model page
+async function renderModel() {
+  const el = $('#page-model');
+  if (App.model === null) {
+    el.innerHTML = '<div class="wrap"><p class="empty">Loading model…</p></div>';
+    try { App.model = await getJSON(paths.model()); } catch (e) { App.model = { available: false }; }
+  }
+  const M = App.model;
+  if (!M.available) { el.innerHTML = '<div class="wrap"><h1>Model</h1><p class="lede">No trained model in this build. Run <code>hp train</code>.</p></div>'; return; }
+  if (!el.dataset.done) {
+    const m = M.metrics;
+    const best = Math.min(m.baseline_median.mae_min, m.baseline_hour_of_day.mae_min);
+    const imp = M.importance || [];
+    const maxImp = Math.max(...imp.map(x => x.value), 0.01);
+    el.innerHTML = `<div class="wrap">
+      <p class="eyebrow">Model</p>
+      <h1>Predicting the delay before it happens</h1>
+      <p class="lede">When an arrival crosses 100 NM, a gradient-boosted model estimates how many extra minutes it will need to reach the runway, and the chance it will hold, using only what is known at that moment: traffic already inbound, recent delays, runway in use, entry direction, aircraft size and time of day.</p>
+      <div class="grid g4">
+        <div class="tile"><div class="label">Mean absolute error</div><div class="fig">${nf(m.model.mae_min, 2)}<small>min</small></div><div class="sub">on ${nf(m.n_test)} later arrivals</div></div>
+        <div class="tile"><div class="label">Best simple baseline</div><div class="fig">${nf(best, 2)}<small>min</small></div><div class="sub">median by hour of day</div></div>
+        <div class="tile"><div class="label">Improvement</div><div class="fig">${nf(m.mae_improvement_vs_best_baseline_pct)}<small>%</small></div><div class="sub">lower error than the baseline</div></div>
+        <div class="tile"><div class="label">Will it hold? (ROC AUC)</div><div class="fig">${nf(m.hold_classifier?.roc_auc, 2)}</div><div class="sub">${nf(m.hold_classifier?.test_positives)} holds in the test weeks</div></div>
+      </div>
+      <div class="grid g2">
+        <section class="card"><h2>Error against baselines</h2><p class="sub">Trained on ${nf(m.n_train)} arrivals (${rangeLabel(isoTs(m.train_period[0]), isoTs(m.train_period[1]), true)}), tested on the next ${nf(m.n_test)} (${rangeLabel(isoTs(m.test_period[0]), isoTs(m.test_period[1]), true)}). Time-based split, so the test days were never seen in training.</p>${M.chart || ''}</section>
+        <section class="card"><h2>What drives the prediction</h2><p class="sub">Extra minutes of error when the input is shuffled (permutation importance)</p>
+          <ul class="imp">${imp.map(x => `<li><span>${esc(x.label)}</span><span class="v">${nf(x.value, 2)} min</span><div class="bar"><i style="width:${(x.value / maxImp) * 100}%"></i></div></li>`).join('')}</ul></section>
+      </div>
+      <section class="card" style="margin-top:14px"><h2>Predicted against actual</h2><p class="sub">Each dot is one test arrival. On the dashed line the prediction was exact; hover or tap a dot.</p>${scatter(M.test_predictions || [])}</section>
+      <section class="card" style="margin-top:14px"><h2>Live scoreboard</h2><p class="sub">Predictions made in this session whose flight has landed</p><div id="scoreboard"></div></section>
+      <p class="note" style="margin-top:18px">${m.weather_features ? '' : 'Weather (METAR) was not available for training, so the model sees fog and storms only through their effect on traffic. '}Model trained ${esc(String(m.trained_at || '').slice(0, 10))}.</p>
+    </div>`;
+    el.dataset.done = '1';
+    bindChartTips(el);
+    bindScatter(el);
+  }
+  renderScoreboard();
+}
+
+function scatter(rows) {
+  const pts = rows.filter(r => r.pred_model != null && r.asma100_add_min != null);
+  if (!pts.length) return '<p class="empty">No test predictions saved.</p>';
+  const W = 640, H = 360, L = 44, B = 34, lo = -5, hi = 25;
+  const x = v => L + ((Math.max(lo, Math.min(hi, v)) - lo) / (hi - lo)) * (W - L - 12);
+  const y = v => H - B - ((Math.max(lo, Math.min(hi, v)) - lo) / (hi - lo)) * (H - B - 10);
+  const ticks = [-5, 0, 5, 10, 15, 20, 25];
+  window.__scatter = pts.map(r => ({ X: x(r.pred_model), Y: y(r.asma100_add_min), r }));
+  return `<svg class="chart" id="scatter" viewBox="0 0 ${W} ${H}" role="img" aria-label="Scatter of predicted against actual extra minutes for ${pts.length} test arrivals">
+    ${ticks.map(t => `<line class="grid" x1="${L}" x2="${W - 12}" y1="${y(t)}" y2="${y(t)}"/><text class="tick" x="${L - 6}" y="${y(t) + 4}" text-anchor="end">${t}</text><text class="tick" x="${x(t)}" y="${H - B + 16}" text-anchor="middle">${t}</text>`).join('')}
+    <line class="diag" x1="${x(lo)}" y1="${y(lo)}" x2="${x(hi)}" y2="${y(hi)}"/>
+    ${window.__scatter.map(p => `<circle class="sc" cx="${p.X.toFixed(1)}" cy="${p.Y.toFixed(1)}" r="2.6"/>`).join('')}
+    <text class="tick" x="${(L + W) / 2}" y="${H - 4}" text-anchor="middle">Predicted extra minutes</text>
+    <text class="tick" transform="translate(12 ${(H - B) / 2}) rotate(-90)" text-anchor="middle">Actual extra minutes</text>
+    <circle id="schl" r="5" fill="none" stroke="var(--ink)" stroke-width="2" visibility="hidden"/>
+    <rect class="hit" x="${L}" y="0" width="${W - L}" height="${H - B}"/></svg>`;
+}
+
+function bindScatter(el) {
+  const svg = $('#scatter', el);
+  if (!svg) return;
+  const hl = $('#schl', svg), tip = $('#tip');
+  const move = e => {
+    const r = svg.getBoundingClientRect(), k = svg.viewBox.baseVal.width / r.width;
+    const X = (e.clientX - r.left) * k, Y = (e.clientY - r.top) * k;
+    let best = null, bd = (14 * k) ** 2;
+    for (const p of window.__scatter) { const d = (p.X - X) ** 2 + (p.Y - Y) ** 2; if (d < bd) { bd = d; best = p; } }
+    if (!best) { tip.hidden = true; hl.setAttribute('visibility', 'hidden'); return; }
+    hl.setAttribute('cx', best.X); hl.setAttribute('cy', best.Y); hl.setAttribute('visibility', 'visible');
+    showTip(`${best.r.callsign}`, `predicted ${signed(best.r.pred_model)} · actual ${signed(best.r.asma100_add_min)} min · ${dayLabel(best.r.asma100_entry_ts)} ${hm(best.r.asma100_entry_ts)}`, e.clientX, e.clientY);
+  };
+  svg.addEventListener('pointermove', move);
+  svg.addEventListener('pointerleave', () => { tip.hidden = true; hl.setAttribute('visibility', 'hidden'); });
+}
+
+function renderScoreboard() {
+  const el = $('#scoreboard');
+  if (!el) return;
+  const s = App.liveKind === 'api' ? App.liveState : App.liveKind === 'sim' ? App.sim.tl : null;
+  if (!s) { el.innerHTML = '<p class="empty">No live feed.</p>'; return; }
+  const done = s.predsAt(nowT()).filter(p => p.actual != null && p.pred != null);
+  if (!done.length) { el.innerHTML = '<p class="empty">No predicted arrival has landed yet in this session. Keep the page open.</p>'; return; }
+  const mae = done.reduce((a, p) => a + Math.abs(p.pred - p.actual), 0) / done.length;
+  el.innerHTML = `<p class="note" style="margin-bottom:6px">Mean absolute error so far: <b>${nf(mae, 2)} min</b> over ${done.length} arrival${done.length === 1 ? '' : 's'}.</p>${predRows(done)}`;
+}
+
+// ------------------------------------------------------------------ about page
+function renderAbout() {
+  const site = App.site || {};
+  let mode;
+  if (App.liveSource?.direct) mode = `Live mode is on: every 5 seconds this page asks the site's <code>/api/live</code> function for the aircraft around Chennai (from ${esc(App.liveSource.name || 'a free ADS-B API')}) and runs the detectors in your browser. It stays on only while you are connected; otherwise the site is fully static.`;
+  else if (App.liveKind === 'api' && App.liveSource?.kind === 'live') mode = `The Live tab follows real-time ADS-B data from a HoldingPattern server, refreshed every couple of seconds${App.transport === 'poll' ? ' (by polling, because this network buffers event streams)' : ''}.${App.api ? '' : ' Replays, insights and the model are static files.'}`;
+  else if (App.liveKind === 'api' && App.liveSource?.kind === 'replay') mode = `The server replays ${esc((App.liveSource.days || []).join(', '))} in step with the clock. Start it with <code>--live adsblol</code> for real-time data.`;
+  else if (App.liveKind === 'sim') mode = `${App.liveNote === 'unreachable' ? 'The live server is not answering right now, so the' : 'This is the static build. The'} Live tab replays ${esc(dateLabel(site.demo_day))} in step with the clock in Chennai, through the same detectors and model as the live server, and every replay comes from the recorded archive (${esc(periodLabel())}).${App.liveNote ? '' : ' Run the server (<code>hp serve --live adsblol</code>) for real-time data.'}`;
+  else mode = 'No live feed is configured; replays, insights and the model are available.';
+  $('#about-mode').innerHTML = mode;
+  $('#about-attr').textContent = App.meta?.attribution || '';
+  const repo = App.meta?.repo_url;
+  $('#about-repo').innerHTML = repo ? `Source code: <a href="${esc(repo)}" rel="noopener">${esc(repo.replace(/^https?:\/\//, ''))}</a>` : '';
+}
+
+// ------------------------------------------------------------------ chart tooltips (server-rendered SVG)
+function showTip(v, l, x, y) {
+  const tip = $('#tip');
+  tip.replaceChildren();
+  const b = document.createElement('strong'); b.textContent = v;
+  const s = document.createElement('span'); s.textContent = l;
+  tip.append(b, s); tip.hidden = false;
+  const w = tip.offsetWidth, h = tip.offsetHeight;
+  tip.style.left = `${Math.min(window.innerWidth - w - 8, Math.max(8, x + 14))}px`;
+  tip.style.top = `${y - h - 12 < 8 ? y + 16 : y - h - 12}px`;
+}
+function bindChartTips(root) {
+  root.querySelectorAll('.mark').forEach(el => {
+    const show = e => {
+      let x, y;
+      if (e && e.clientX !== undefined) { x = e.clientX; y = e.clientY; } else { const r = el.getBoundingClientRect(); x = r.left + r.width / 2; y = r.top; }
+      showTip(el.getAttribute('data-v') || '', el.getAttribute('data-l') || '', x, y);
+      const dx = el.getAttribute('data-x'), xh = el.ownerSVGElement?.querySelector('.xhair');
+      if (xh && dx) { xh.setAttribute('x1', dx); xh.setAttribute('x2', dx); xh.style.visibility = 'visible'; }
+    };
+    const hide = () => { $('#tip').hidden = true; const xh = el.ownerSVGElement?.querySelector('.xhair'); if (xh) xh.style.visibility = 'hidden'; };
+    el.addEventListener('pointermove', show); el.addEventListener('pointerleave', hide);
+    el.addEventListener('focus', () => show()); el.addEventListener('blur', hide);
+  });
+}
+
+// ------------------------------------------------------------------ main loop
+let lastFrameAt = 0, lastPanelAt = 0, lastT = 0;
+function loop(ts) {
+  requestAnimationFrame(loop);
+  if (document.hidden) return;
+  const dt = Math.min(0.5, (ts - lastFrameAt) / 1000);
+  if (dt < 1 / 32) return;
+  lastFrameAt = ts;
+  const r = App.replay;
+  if (r && r.playing && !seeking) {
+    r.T = Math.min(r.tl.end, r.T + dt * r.speed);
+    if (r.T >= r.tl.end) { r.playing = false; $('#pp').classList.add('paused'); $('#pp').setAttribute('aria-label', 'Play'); }
+  }
+  const T = nowT();
+  $('#clock').textContent = `${hms(T)} ${F.zone}`;
+  if (r) syncPlayer();
+  if (['insights', 'model', 'about'].includes(App.view)) { if (ts - lastPanelAt > 2000) { lastPanelAt = ts; if (App.view === 'model') renderScoreboard(); } return; }
+  const s = source();
+  const live = !r && App.liveKind !== 'none';
+  if (s && (T !== lastT || live || App.map.selected !== App.selected || App.map.dirty)) {
+    const frame = s.frame(T);
+    if (r && r.focusIcao && App.selected == null && !r.focusCleared && frame.some(a => a.i === r.focusIcao)) App.selected = r.focusIcao;
+    const hl = App.highlight ? [App.highlight] : [];
+    App.map.selected = App.selected;
+    const trails = s.trails(frame, T, 300);
+    if (App.selected && s.trail && trails.has(App.selected)) trails.set(App.selected, s.trail(App.selected, T, 1500));
+    App.map.setFrame(frame, trails, hl);
+    lastT = T;
+    if (ts - lastPanelAt > 450) {
+      lastPanelAt = ts;
+      renderSel(T, frame, s);
+      if (App.view === 'live') renderLivePanel(T, frame, s);
+      else if (App.view === 'replays' && r) renderReplayLive(T, frame);
+    }
+  } else if (!s && ts - lastPanelAt > 1000) { lastPanelAt = ts; renderLivePanel(T, [], null); }
+  App.map.draw();
+}
+
+// ------------------------------------------------------------------ boot
+async function boot() {
+  try { App.site = await getJSON('data/site.json'); } catch (e) { App.site = { mode: 'static' }; }
+  App.api = App.site.mode === 'api';
+  try {
+    App.meta = await getJSON(paths.meta());
+  } catch (e) {
+    $('#panel-live').innerHTML = '<p class="empty">Could not load the site data.</p>';
+    return;
+  }
+  initFormats(App.meta.airport.timezone);
+  const apt = App.meta.airport;
+  App.map = new MapView($('#map'), { lat: apt.lat, lon: apt.lon, runways: App.meta.runways, rings: App.meta.rings_nm, iata: apt.iata });
+  App.map.onSelect = icao => { App.selected = icao; App.highlight = null; if (App.replay) App.replay.focusCleared = true; };
+  getJSON('data/basemap.json').then(bm => App.map.setBasemap(bm)).catch(() => {});
+
+  await startLive();
+  setPill();
+
+  // controls
+  document.querySelectorAll('button[data-view]').forEach(b => b.addEventListener('click', () => setView(b.dataset.view)));
+  $('#panel').addEventListener('click', onPanelClick);
+  $('#page-insights').addEventListener('click', onPanelClick);
+  $('#zin').addEventListener('click', () => App.map.zoomBy(1.6));
+  $('#zout').addEventListener('click', () => App.map.zoomBy(1 / 1.6));
+  $('#zfit').addEventListener('click', () => App.map.fit());
+  $('#pp').addEventListener('click', () => {
+    const r = App.replay; if (!r) return;
+    if (r.T >= r.tl.end) r.T = r.tl.start;
+    r.playing = !r.playing;
+    $('#pp').classList.toggle('paused', !r.playing); $('#pp').setAttribute('aria-label', r.playing ? 'Pause' : 'Play');
+  });
+  $('#speed').addEventListener('change', e => { if (App.replay) App.replay.speed = +e.target.value; });
+  const seek = $('#seek');
+  seek.addEventListener('input', () => { const r = App.replay; if (!r) return; seeking = true; r.T = r.tl.start + (+seek.value / 1000) * (r.tl.end - r.tl.start); });
+  seek.addEventListener('change', () => { seeking = false; });
+  seek.addEventListener('pointerup', () => { seeking = false; });
+  $('#pexit').addEventListener('click', () => closeReplay(true));
+  $('#connect').addEventListener('click', () => (App.direct ? disconnectDirect() : connectDirect()));
+  setConnectBtn('idle');
+  document.addEventListener('keydown', e => {
+    if (e.target.matches('input, select, textarea')) return;
+    if (e.key === ' ' && App.replay) { e.preventDefault(); $('#pp').click(); }
+    if (e.key === 'Escape') { App.selected = null; App.highlight = null; }
+  });
+  const theme = () => { App.map.readColors(); };
+  new MutationObserver(theme).observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme', 'class'] });
+  matchMedia('(prefers-color-scheme: dark)').addEventListener('change', theme);
+  window.addEventListener('hashchange', route);
+  route();
+  requestAnimationFrame(loop);
+}
+
+boot();

@@ -1,0 +1,106 @@
+# HoldingPattern live stack: source -> Redpanda -> stream processor -> ClickHouse -> Grafana
+#   docker compose up -d --build
+#   Grafana: http://localhost:3000  (dashboard "HoldingPattern · Chennai (MAA) live")
+# Pin the Redpanda image to the version you test with; the other two are pinned already.
+
+services:
+  redpanda:
+    image: redpandadata/redpanda:latest
+    command:
+      - redpanda
+      - start
+      - --kafka-addr=internal://0.0.0.0:9092,external://0.0.0.0:19092
+      - --advertise-kafka-addr=internal://redpanda:9092,external://localhost:19092
+      - --overprovisioned
+      - --smp=1
+      - --memory=1G
+      - --reserve-memory=0M
+      - --node-id=0
+      - --check=false
+    ports: ["19092:19092"]
+    healthcheck:
+      test: ["CMD-SHELL", "rpk cluster health | grep -E 'Healthy:.+true' || exit 1"]
+      interval: 10s
+      retries: 10
+    restart: unless-stopped
+
+  clickhouse:
+    image: clickhouse/clickhouse-server:24.8
+    environment:
+      CLICKHOUSE_DB: holdingpattern
+      CLICKHOUSE_USER: default
+      CLICKHOUSE_PASSWORD: holding
+      CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT: 1
+    ports: ["8123:8123"]
+    volumes: [clickhouse-data:/var/lib/clickhouse]
+    ulimits:
+      nofile: { soft: 262144, hard: 262144 }
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://localhost:8123/ping || exit 1"]
+      interval: 10s
+      retries: 10
+    restart: unless-stopped
+
+  grafana:
+    image: grafana/grafana:11.3.0
+    environment:
+      GF_INSTALL_PLUGINS: grafana-clickhouse-datasource
+      GF_AUTH_ANONYMOUS_ENABLED: "true"
+      GF_AUTH_ANONYMOUS_ORG_ROLE: Viewer
+      GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /var/lib/grafana/dashboards/holdingpattern.json
+    ports: ["3000:3000"]
+    volumes:
+      - ./grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./grafana/dashboards:/var/lib/grafana/dashboards:ro
+    depends_on: [clickhouse]
+    restart: unless-stopped
+
+  ingest:
+    build: .
+    command: ["ingest", "--source", "adsblol"]   # or airplaneslive, or readsb (set HP_SOURCES__READSB__URL)
+    environment:
+      HP_KAFKA__BOOTSTRAP: redpanda:9092
+    depends_on:
+      redpanda: { condition: service_healthy }
+    restart: unless-stopped
+
+  processor:
+    build: .
+    command: ["process", "--store", "clickhouse"]
+    environment:
+      HP_KAFKA__BOOTSTRAP: redpanda:9092
+      HP_CLICKHOUSE__HOST: clickhouse
+      HP_CLICKHOUSE__PASSWORD: holding
+    volumes: ["./models:/app/models"]   # trained model + ASMA references from `hp train`
+    depends_on:
+      redpanda: { condition: service_healthy }
+      clickhouse: { condition: service_healthy }
+    restart: unless-stopped
+
+  metar:
+    build: .
+    command: ["metar-live", "--store", "clickhouse"]
+    environment:
+      HP_CLICKHOUSE__HOST: clickhouse
+      HP_CLICKHOUSE__PASSWORD: holding
+    depends_on:
+      clickhouse: { condition: service_healthy }
+    restart: unless-stopped
+
+  web:
+    build: .
+    # live map from the ingest topic; history (insights, replays) from the DuckDB file and backfill
+    command: ["serve", "--live", "kafka", "--port", "8000"]
+    environment:
+      HP_KAFKA__BOOTSTRAP: redpanda:9092
+    ports: ["8000:8000"]
+    volumes:
+      - ./models:/app/models:ro
+      - ./data:/app/data
+      - ./build:/app/build
+    depends_on:
+      redpanda: { condition: service_healthy }
+    restart: unless-stopped
+
+volumes:
+  clickhouse-data:

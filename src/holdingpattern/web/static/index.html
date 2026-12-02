@@ -1,0 +1,111 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="description" content="Live and replayed arrivals, holding patterns, go-arounds and diversions over Chennai (MAA), from open ADS-B data.">
+<meta name="theme-color" content="#f6f7f8" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#0b0b0b" media="(prefers-color-scheme: dark)">
+<title>HoldingPattern · Chennai airspace</title>
+<link rel="stylesheet" href="app.css">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect x='5' y='9' width='22' height='14' rx='7' fill='none' stroke='%23f47230' stroke-width='3.2'/%3E%3C/svg%3E">
+</head>
+<body>
+<header class="top">
+  <a class="brand" href="#live" aria-label="HoldingPattern home">
+    <svg viewBox="0 0 32 32" aria-hidden="true"><rect x="4" y="9" width="24" height="14" rx="7"/><circle cx="25" cy="16" r="2.6"/></svg>
+    <span class="brand-name">HoldingPattern</span>
+    <span class="brand-sub">Chennai · MAA</span>
+  </a>
+  <nav class="tabs" role="tablist" aria-label="Sections">
+    <button role="tab" data-view="live" aria-selected="true">Live</button>
+    <button role="tab" data-view="replays">Replays</button>
+    <button role="tab" data-view="insights">Insights</button>
+    <button role="tab" data-view="model">Model</button>
+    <button role="tab" data-view="about">About</button>
+  </nav>
+  <div class="status">
+    <button id="connect" class="connect" type="button" hidden aria-pressed="false">Connect live</button>
+    <span id="pill" class="pill" title=""><i></i><b id="pill-text">Loading</b></span>
+    <time id="clock" class="clock">--:--:--</time>
+  </div>
+</header>
+
+<main id="main" data-view="live">
+  <section id="mapwrap" class="mapwrap" aria-label="Map of the Chennai terminal area">
+    <canvas id="map" role="img" aria-label="Aircraft around Chennai airport. The lists beside the map give the same information as text."></canvas>
+    <div class="map-ctl">
+      <button id="zin" aria-label="Zoom in">+</button>
+      <button id="zout" aria-label="Zoom out">&minus;</button>
+      <button id="zfit" aria-label="Show the whole area"><svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="6.5"/><circle cx="10" cy="10" r="1.6"/></svg></button>
+    </div>
+    <ul class="legend map-legend" aria-label="Map key">
+      <li><i class="k-arr"></i>Arriving</li>
+      <li><i class="k-dep"></i>Departing</li>
+      <li><i class="k-hold"></i>Holding</li>
+      <li><i class="k-oth"></i>Other</li>
+    </ul>
+    <div id="player" class="player" hidden>
+      <button id="pp" class="pp" aria-label="Pause"><svg viewBox="0 0 20 20" aria-hidden="true"><path class="i-pause" d="M6 4h3v12H6zM11 4h3v12h-3z"/><path class="i-play" d="M6 4l10 6-10 6z"/></svg></button>
+      <div class="scrub">
+        <div id="ticks" class="ticks" aria-hidden="true"></div>
+        <input id="seek" type="range" min="0" max="1000" step="1" value="0" aria-label="Replay time">
+      </div>
+      <span id="ptime" class="ptime">--:--</span>
+      <select id="speed" aria-label="Replay speed">
+        <option value="1">1×</option><option value="10">10×</option><option value="30">30×</option>
+        <option value="60">60×</option><option value="120">120×</option><option value="300">300×</option>
+      </select>
+      <button id="pexit" class="pexit" aria-label="Close replay and go back to live">&times;</button>
+    </div>
+  </section>
+
+  <aside id="panel" class="panel" aria-live="off">
+    <div id="sel" class="sel" hidden></div>
+    <div id="panel-live" class="pane"></div>
+    <div id="panel-replays" class="pane" hidden></div>
+  </aside>
+
+  <section id="page-insights" class="page" hidden></section>
+  <section id="page-model" class="page" hidden></section>
+  <section id="page-about" class="page" hidden>
+    <article class="prose">
+      <p class="eyebrow">About</p>
+      <h1>HoldingPattern</h1>
+      <p class="lede">An open-data monitor for the airspace around Chennai International Airport. It follows every commercial flight within about 130 nautical miles, spots holding patterns, go-arounds and diversions as they happen, measures how much extra time arrivals spend near the airport, and predicts that delay for each arrival when it is still 100 NM out.</p>
+      <h2>How it works</h2>
+      <ol class="flow">
+        <li><b>Collect.</b> Aircraft positions from ADS-B receivers run by volunteers (adsb.lol), polled live or replayed from the daily archive.</li>
+        <li><b>Detect.</b> A stream processor rebuilds each flight's path and finds holds (a full turn of at least 340° inside 12 minutes in a compact area), landings and take-offs with their runway, go-arounds, suspected diversions and emergency squawks.</li>
+        <li><b>Measure.</b> Extra arrival time follows the EUROCONTROL ASMA method: time from 100 NM to touchdown, minus an unimpeded reference for the same entry sector, runway and aircraft size. Fuel burned while holding uses OpenAP.</li>
+        <li><b>Predict.</b> When an arrival crosses 100 NM, a gradient-boosted model estimates its extra minutes and the chance it will hold, from the traffic picture at that moment.</li>
+        <li><b>Serve.</b> A FastAPI server pushes the live picture to this page with Server-Sent Events; replays and insights come from the same pipeline's stored results.</li>
+      </ol>
+      <h2>What you are looking at</h2>
+      <p id="about-mode"></p>
+      <h2>Limits</h2>
+      <ul>
+        <li>Coverage depends on volunteer receivers. Low-level traffic far from Chennai can drop out, and a short gap can hide a lap.</li>
+        <li>Detections are rules on positions, not controller instructions. A wide orbit or vectoring can look like a hold, and a diversion is "suspected" until the aircraft lands elsewhere.</li>
+        <li>Weather is not in the model yet (the archive of METAR reports was not available when it was trained), so fog or storms show up only through traffic.</li>
+      </ul>
+      <h2>Data</h2>
+      <p id="about-attr"></p>
+      <p id="about-repo"></p>
+    </article>
+  </section>
+</main>
+
+<nav class="tabbar" aria-label="Sections">
+  <button data-view="live" aria-current="page"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M4.9 4.9a10 10 0 0 0 0 14.2M19.1 4.9a10 10 0 0 1 0 14.2M7.8 7.8a6 6 0 0 0 0 8.4M16.2 7.8a6 6 0 0 1 0 8.4"/></svg>Live</button>
+  <button data-view="replays"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12a9 9 0 1 0 3-6.7"/><path d="M3 4v5h5"/><path d="M10 8.5v7l5.5-3.5z"/></svg>Replays</button>
+  <button data-view="insights"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/></svg>Insights</button>
+  <button data-view="model"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 17l5-5 4 4 8-9"/><path d="M15 7h5v5"/></svg>Model</button>
+  <button data-view="about"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 11v6M12 7.5v.5"/></svg>About</button>
+</nav>
+
+<div id="tip" role="tooltip" hidden></div>
+<div id="toast" class="toast" role="status" hidden></div>
+<script type="module" src="js/app.js"></script>
+</body>
+</html>
