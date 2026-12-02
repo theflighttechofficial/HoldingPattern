@@ -1,7 +1,10 @@
-// HoldingPattern website: live view (SSE or simulated), replays, insights, model and about.
+// HoldingPattern website: live view (SSE or simulated), the India explorer, replays, insights, model and about.
 import { MapView } from './map.js';
 import { Timeline, LiveState, PH, distNm, bearing } from './timeline.js';
-import { LiveEngine } from './engine.js';
+import { LiveEngine, runwayHeadings as headingsOf } from './engine.js';
+import { SnapshotStore } from './store.js';
+import { createExplorer } from './explore.js';
+import { airlineOf, flightNo, typeName, AIRLINES } from './ref.js';
 
 const $ = (s, el = document) => el.querySelector(s);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -26,7 +29,11 @@ const App = {
   site: null, meta: null, api: false, view: 'live', map: null,
   liveKind: 'none', liveState: null, sim: null, liveOK: false,
   replay: null, selected: null, highlight: null, summary: null, model: null,
+  // India explorer: reference data, the airport in focus, a flight filter and the static store
+  airports: [], aptByIcao: new Map(), navaids: [], home: null, focus: null, filter: null,
+  store: new SnapshotStore(), scope: 'india',
 };
+let X = null; // explorer (explore.js), created at boot
 
 // ------------------------------------------------------------------ time in the airport's zone
 let F = {};
@@ -213,19 +220,15 @@ async function startLive() {
 }
 
 // ------------------------------------------------------------------ "Connect live" on static hosting (Vercel)
-// The site stays static until the visitor presses Connect. Then the page polls this site's /api/live function
-// (one ADS-B snapshot per call) every 5 s and runs the detectors in the browser (engine.js).
+// The site stays static until the visitor presses Connect. Then the page polls this site's /api/live function and
+// runs the detectors in the browser (engine.js). Scope "india": every 2 s one request, alternating between the
+// focused airport's area (every 6 s) and the next tile of the India sweep (each tile about every 45 s). Scope
+// "airport": the focused airport's area only, every 5 s. Every 30 s what the session saw goes into the static store.
 const canConnect = () => !App.api && !!App.site?.live_api;
-const POLL_MS = 5000;
+const STEP_MS = 2000, AIRPORT_STEP_MS = 5000, STORE_EVERY_S = 30;
 
-function runwayHeadings() {
-  const out = [];
-  for (const r of App.meta.runways || []) {
-    const [x, y] = r.name.split('/');
-    out.push({ ident: x, heading: bearing(r.a[0], r.a[1], r.b[0], r.b[1]) }, { ident: y, heading: bearing(r.b[0], r.b[1], r.a[0], r.a[1]) });
-  }
-  return out;
-}
+function liveUrl(q) { const b = App.site.live_api; return q ? `${b}${b.includes('?') ? '&' : '?'}${q}` : b; }
+function focusQuery() { const f = App.focus || App.home; return `lat=${f.lat.toFixed(2)}&lon=${f.lon.toFixed(2)}&r=130`; }
 
 function setConnectBtn(state) {
   const b = $('#connect');
@@ -236,61 +239,146 @@ function setConnectBtn(state) {
   b.setAttribute('aria-pressed', String(state === 'connected'));
 }
 
+function newEngine() {
+  const opts = App.airports.length ? { airports: App.airports, maxGap: App.scope === 'india' ? 60 : 30 } : {};
+  const e = new LiveEngine({ ...App.meta.airport }, headingsOf(App.meta.runways), opts);
+  e.setFocus(App.focus.icao);
+  return e;
+}
+
 async function connectDirect() {
   if (App.direct || !canConnect()) return;
   setConnectBtn('connecting');
-  const engine = new LiveEngine(App.meta.airport, runwayHeadings());
+  const engine = newEngine();
   let snap;
   try {
-    snap = await fetchTimeout(App.site.live_api, 12000);
+    snap = await fetchTimeout(liveUrl(focusQuery()), 12000);
     if (!snap || !Array.isArray(snap.ac)) throw new Error(snap?.error || 'unexpected answer');
   } catch (e) {
     setConnectBtn('idle');
-    toast(`Live feed unavailable right now (${e.message}). Still showing the recorded day.`, 6000);
+    toast(`Live feed unavailable right now (${e.message}). Still showing static data.`, 6000);
     return;
   }
   const first = engine.ingest(snap);
-  App.liveState = new LiveState(App.meta.airport);
-  App.liveState.hello({ tick: first.tick, trails: {}, feed: first.feed, predictions: [], trail_s: 300, snapshot_s: POLL_MS / 1000 });
+  App.liveState = new LiveState(App.focus);
+  App.liveState.hello({ tick: first.tick, trails: {}, feed: first.feed, predictions: [], trail_s: 300, snapshot_s: STEP_MS / 1000 });
   App.liveSource = { kind: 'live', direct: true, name: snap.source };
-  App.direct = { engine, fails: 0, timer: null, hideTimer: null };
+  const multi = App.scope === 'india' && App.airports.length > 0;
+  App.direct = { engine, multi, fails: 0, timer: null, hideTimer: null, k: 1, tile: 0, tiles: 15, tilesOk: new Set(),
+    base: multi ? STEP_MS : AIRPORT_STEP_MS, interval: multi ? STEP_MS : AIRPORT_STEP_MS, storedAt: snap.now };
   stopSim();
   App.liveKind = 'api'; App.liveOK = true; App.selected = null; App.highlight = null;
   if (App.replay) closeReplay(false);
   const step = async () => {
     const d = App.direct;
     if (!d) return;
+    const useTile = d.multi && d.k % 3 !== 0;
+    const q = useTile ? `tile=${d.tile}` : focusQuery();
+    d.k += 1;
     try {
-      const s = await fetchTimeout(App.site.live_api, 12000);
+      const s = await fetchTimeout(liveUrl(q), 12000);
       if (!Array.isArray(s.ac)) throw new Error(s.error || 'unexpected answer');
       if (App.direct !== d) return;
+      if (useTile) { d.tiles = s.tiles || d.tiles; d.tilesOk.add(d.tile); d.tile = (d.tile + 1) % d.tiles; }
       const out = d.engine.ingest(s);
       App.liveState.tick(out.tick);
       if (out.feed.length) App.liveState.addFeed(out.feed);
-      d.fails = 0; App.liveSource.name = s.source;
+      d.fails = 0; d.interval = Math.max(d.base, d.interval * 0.8); App.liveSource.name = s.source;
       if (!App.liveOK) { App.liveOK = true; setPill(); }
+      if (s.now - d.storedAt >= STORE_EVERY_S) { d.storedAt = s.now; App.store.update(d.engine.snapshot(s.now)); }
     } catch (e) {
       if (App.direct !== d) return;
-      d.fails += 1;
-      if (App.liveOK) { App.liveOK = false; setPill(); }
-      if (d.fails >= 4) { disconnectDirect(); toast('Lost the live feed, so this is the recorded day again.', 6000); return; }
+      if (useTile) d.tile = (d.tile + 1) % d.tiles;   // a refused tile is skipped, not retried at once
+      d.fails += 1; d.interval = Math.min(10000, d.interval * 1.6);
+      if (d.fails >= 5 && App.liveOK) { App.liveOK = false; setPill(); }   // single refusals are normal in the sweep
+      if (d.fails >= 10) { disconnectDirect(); toast('Lost the live feed, so this is static data again.', 6000); return; }
     }
-    d.timer = setTimeout(step, POLL_MS);
+    d.timer = setTimeout(step, d.interval);
   };
-  App.direct.timer = setTimeout(step, POLL_MS);
+  App.direct.timer = setTimeout(step, App.direct.interval);
   setConnectBtn('connected'); setPill();
   if (App.view !== 'live') setView('live');
-  toast(`Live: ${snap.ac.length} aircraft around Chennai right now`);
+  toast(multi ? `Live: ${snap.ac.length} aircraft around ${App.focus.iata || App.focus.icao} now; sweeping the rest of India` : `Live: ${snap.ac.length} aircraft around ${App.focus.iata || App.focus.icao} right now`);
 }
 
 function disconnectDirect() {
   const d = App.direct;
   if (!d) return;
   clearTimeout(d.timer); clearTimeout(d.hideTimer);
+  if (App.liveState?.now) App.store.update(d.engine.snapshot(App.liveState.now));   // keep what this session saw
   App.direct = null; App.liveState = null; App.liveSource = null; App.liveOK = false; App.liveKind = 'none';
   App.selected = null; App.highlight = null;
   setConnectBtn('idle');
   startSim().then(() => setPill());
+}
+
+function setScope(scope) {
+  if (App.scope === scope) return;
+  App.scope = scope;
+  try { localStorage.setItem('hp.scope', scope); } catch (e) { /* ignore */ }
+  if (App.direct) { disconnectDirect(); connectDirect(); }
+}
+
+// ------------------------------------------------------------------ airport focus, filter, map overlays
+function focusAirport(apt, { fly = true, nm } = {}) {
+  if (!apt) return;
+  if (apt !== App.focus && $('#chart').open) closeChart();   // the dialog belongs to the previous airport
+  App.focus = apt;
+  App.map.setFocus(apt);
+  if (fly) App.map.flyTo(apt.lat, apt.lon, nm || (App.map.w < 600 ? 45 : 75));
+  if (App.direct) {
+    App.direct.engine.setFocus(apt.icao);
+    if (App.liveState) App.liveState.apt = apt;
+  }
+  lastOverlayAt = 0;
+  if (App.view === 'live') history.replaceState(null, '', `#apt-${apt.icao}`);
+}
+
+function aptFrom(code) {
+  if (!code) return null;
+  const c = String(code).toUpperCase();
+  return App.aptByIcao.get(c) || App.airports.find(a => a.iata === c) || null;
+}
+
+const matchFilter = a => {
+  const f = App.filter;
+  if (!f) return true;
+  return f.kind === 'airline' ? !!a.c && a.c.startsWith(f.code) : f.kind === 'type' ? a.t === f.code : true;
+};
+function setFilter(f) {
+  App.filter = f;
+  App.map.filter = f ? matchFilter : null;
+  App.map.dirty = true;
+}
+
+function filterSection(frame) {
+  const f = App.filter;
+  if (!f) return '';
+  const label = f.kind === 'airline' ? (AIRLINES[f.code]?.[0] || f.code) : (typeName(f.code) || f.code);
+  const list = frame.filter(a => a.ph !== PH.GROUND && matchFilter(a));
+  return `<section class="card filter-card"><div class="ph"><h2>${esc(label)}</h2><small>${list.length} in the air on this map</small>
+    <button class="x" data-act="clear-filter" aria-label="Clear the filter">&times;</button></div>
+    ${list.length ? `<ul class="list">${list.slice(0, 12).map(a => `<li><button class="row" data-act="sel" data-i="${esc(a.i)}" data-c="${esc(a.c || '')}">
+      <span class="ic ${PHASE_CLS[a.ph]}"><svg viewBox="0 0 24 24">${ICON.prediction}</svg></span>
+      <span class="main"><div class="t1">${esc(a.c || a.i)} ${flightNo(a.c) ? `<span class="note">${esc(flightNo(a.c))}</span>` : ''}</div><div class="t2">${[airlineOf(a.c), typeName(a.t), PHASE[a.ph], a.ap ? `near ${X.aptLabel(a.ap)}` : null].filter(Boolean).map(esc).join(' · ')}</div></span>
+      <span class="side">${a.alt == null ? '–' : `${nf(Math.round(a.alt / 100) * 100)} ft`}</span></button></li>`).join('')}</ul>` : '<p class="empty">None in the air on this map right now.</p>'}</section>`;
+}
+
+let lastOverlayAt = 0;
+function updateOverlays(s, T, frame) {
+  if (!X) return;
+  App.map.setOverlays(X.overlays(s, T));
+  const act = new Set();
+  if (s?.airports) for (const [icao, st] of Object.entries(s.airports)) if (st.rw) act.add(`${icao}|${st.rw}`);
+  if (s && !App.liveSource?.direct) { const k = s.kpisAt(T, frame); if (k.arr_runway) act.add(`${App.home.icao}|${k.arr_runway}`); }
+  // airports the live source does not cover: the runway in use when last recorded
+  if (!App.direct?.multi) {
+    for (const [icao, a] of Object.entries(App.store.data.airports)) {
+      const coveredHome = icao === App.home.icao && s && !App.replay;
+      if (a.rw && !coveredHome && !(App.direct && X.liveCovers(App.aptByIcao.get(icao)))) act.add(`${icao}|${a.rw}`);
+    }
+  }
+  App.map.activeRunways = act;
 }
 
 document.addEventListener('visibilitychange', () => { // don't keep polling for a tab nobody is looking at
@@ -351,12 +439,13 @@ function setView(view, push = true) {
 }
 
 // Hash routes are plain names (letters, digits, hyphens) so they survive hosts that only pass #name:
-// #live #replays #insights #model #about #replay-<id> #day-YYYY-MM-DD
+// #live #replays #insights #model #about #replay-<id> #day-YYYY-MM-DD #apt-<ICAO or IATA>
 function route() {
   const h = decodeURIComponent(location.hash.slice(1));
   let m;
   if ((m = h.match(/^replay-([a-z0-9-]+)$/))) { setView('replays', false); openReplay({ kind: 'featured', id: m[1] }); return; }
   if ((m = h.match(/^day-(\d{4}-\d{2}-\d{2})$/))) { setView('replays', false); openReplay({ kind: 'day', date: m[1] }); return; }
+  if ((m = h.match(/^apt-([A-Za-z0-9]{3,4})$/))) { setView('live', false); const a = aptFrom(m[1]); if (a) focusAirport(a, { fly: true }); return; }
   setView(['live', 'replays', 'insights', 'model', 'about'].includes(h) ? h : 'live', false);
 }
 
@@ -381,6 +470,7 @@ async function openReplay({ kind, id, date, t, focus }) {
   }
   const tl = new Timeline(App.meta.airport);
   tl.add(doc);
+  if (App.focus && App.focus.icao !== App.home.icao) focusAirport(App.home, { fly: true });
   App.replay = { tl, kind, id, date: date || spec?.date, T: Math.max(tl.start, Math.min(tl.end, t ?? tl.start)), playing: true,
     speed: kind === 'featured' ? 30 : 60, title, blurb, focus, focusIcao: focus ? tl.byCallsign.get(focus) : null };
   App.selected = null;
@@ -445,10 +535,10 @@ function kpiTiles(k) {
 }
 
 function dirWord(lat, lon) {
-  const apt = App.meta.airport;
+  const apt = App.focus || App.meta.airport;
   const d = distNm(apt.lat, apt.lon, lat, lon);
   if (d < 2) return `at ${apt.iata}`;
-  return `${nf(d)} NM ${COMPASS[Math.round(bearing(apt.lat, apt.lon, lat, lon) / 45) % 8]} of ${apt.iata}`;
+  return `${nf(d)} NM ${COMPASS[Math.round(bearing(apt.lat, apt.lon, lat, lon) / 45) % 8]} of ${apt.iata || apt.icao}`;
 }
 
 function holdRows(holds, T) {
@@ -500,10 +590,15 @@ function feedRows(items) {
 function liveBanner() {
   if (App.liveKind === 'api' && App.liveSource?.direct) {
     const m = App.liveState?.state?.session_min ?? 0;
-    return `<div class="banner live"><b>Live.</b> Real aircraft from ${esc(App.liveSource.name || 'ADS-B')} every 5 seconds. Holds, landings, take-offs and go-arounds are detected in your browser from the moment you connected (${m} min ago). Model predictions run in Replays and on the Model tab. <button class="btn" data-act="disconnect">Disconnect</button></div>`;
+    const d = App.direct;
+    const scope = d?.multi
+      ? `the area around ${esc(App.focus.iata || App.focus.icao)} every 6 seconds and the rest of India in a sweep (${d.tilesOk.size} of ${d.tiles} areas answered so far)`
+      : `the area around ${esc(App.focus.iata || App.focus.icao)} every 5 seconds`;
+    const sw = App.airports.length ? `<span class="seg" role="group" aria-label="Live scope"><button class="btn ${d?.multi ? 'on' : ''}" data-act="scope" data-scope="india" aria-pressed="${!!d?.multi}">All India</button><button class="btn ${d?.multi ? '' : 'on'}" data-act="scope" data-scope="airport" aria-pressed="${!d?.multi}">This airport</button></span>` : '';
+    return `<div class="banner live"><b>Live.</b> Real aircraft from ${esc(App.liveSource.name || 'ADS-B')}: ${scope}. Holds, landings, take-offs and go-arounds are detected in your browser from the moment you connected (${m} min ago), and what it sees updates the static data every 30 seconds. ${sw} <button class="btn" data-act="disconnect">Disconnect</button></div>`;
   }
   if (App.liveKind === 'sim' && canConnect()) {
-    return `<div class="banner"><b>Recorded day.</b> This replays ${esc(dateLabel(App.sim.day))} in step with the clock in Chennai (${F.zone}). Press Connect for the aircraft flying right now. <button class="btn primary" data-act="connect">Connect live</button></div>`;
+    return `<div class="banner"><b>Recorded day.</b> The Chennai traffic replays ${esc(dateLabel(App.sim.day))} in step with the clock (${F.zone}). Other airports show static data. Press Connect for the aircraft flying right now across India. <button class="btn primary" data-act="connect">Connect live</button></div>`;
   }
   if (App.liveKind === 'sim') {
     const why = App.liveNote === 'unreachable' ? 'The live server is not answering right now (retrying every minute), so this' : 'This static copy';
@@ -546,7 +641,7 @@ function renderSel(T, frame, s) {
   const predLine = pred ? `<p class="pred">Model at 100 NM (${hm(pred.ts)}): <b>${signed(pred.pred)} min</b> extra${pred.prob != null ? `, ${nf(pred.prob * 100)}% chance of holding` : ''}${pred.actual != null ? ` · actual <b>${signed(pred.actual)} min</b>` : ''}.</p>` : '';
   const holdLine = hold ? `<p class="pred">Holding since ${hm(hold.s)} (${nf((T - hold.s) / 60)} min)${hold.alt ? `, around ${nf(Math.round(hold.alt / 100) * 100)} ft` : ''}.</p>` : '';
   put(el, `<div class="sel-h"><h3>${esc(a.c || a.i)}</h3><span class="chip ${PHASE_CLS[a.ph]}">${PHASE[a.ph]}</span><button class="x" data-act="unsel" aria-label="Clear selection">&times;</button></div>
-    <p class="sel-sub">${[a.a, a.t, dirWord(a.lat, a.lon)].filter(Boolean).map(esc).join(' · ')}</p>${facts}${spark(prof, T)}${holdLine}${predLine}`);
+    <p class="sel-sub">${[flightNo(a.c), a.a || airlineOf(a.c), typeName(a.t), a.ap && X ? `near ${X.aptLabel(a.ap)}` : dirWord(a.lat, a.lon)].filter(Boolean).map(esc).join(' · ')}</p>${facts}${spark(prof, T)}${holdLine}${predLine}`);
 }
 
 function vrText(vr, ph) {
@@ -569,13 +664,32 @@ function spark(prof, T) {
 
 function renderLivePanel(T, frame, s) {
   const el = $('#panel-live');
-  if (!s) { put(el, liveBanner() || '<p class="empty">Connecting…</p>'); return; }
-  const k = s.kpisAt(T, frame);
-  put(el, `${liveBanner()}
-    <section>${sectionHead('Right now', `${hms(T)} ${F.zone}`)}${kpiTiles(k)}</section>
-    <section class="card">${sectionHead('Holding now')}${holdRows(s.holdsAt(T), T)}</section>
-    ${App.liveSource?.direct ? '' : `<section class="card">${sectionHead('Arrivals · predicted extra time', 'minutes')}${predRows(s.predsAt(T))}</section>`}
-    <section class="card">${sectionHead('Feed')}${feedRows(s.feedAt(T, 30))}</section>`);
+  const apt = App.focus;
+  if (!X || !apt) { put(el, liveBanner() || '<p class="empty">Connecting…</p>'); return; }
+  const filt = filterSection(frame);
+  const direct = !!App.liveSource?.direct;
+  const covered = s && X.liveCovers(apt);
+  if (covered && !direct) { // the original Chennai view: simulated day or a HoldingPattern server
+    const k = s.kpisAt(T, frame);
+    put(el, `${liveBanner()}${filt}${X.header(apt, true)}
+      <section>${sectionHead('Right now', `${hms(T)} ${F.zone}`)}${kpiTiles(k)}</section>
+      <section class="card">${sectionHead('Holding now')}${holdRows(s.holdsAt(T), T)}</section>
+      ${X.trafficOnly(apt, T, frame, s)}
+      <section class="card">${sectionHead('Arrivals · predicted extra time', 'minutes')}${predRows(s.predsAt(T))}</section>
+      <section class="card">${sectionHead('Feed')}${feedRows(s.feedAt(T, 30))}</section>
+      ${X.indiaHolds(null)}${X.reference(apt)}`);
+    return;
+  }
+  if (covered) { // live in the browser: any airport
+    const holds = s.holdsAt(T).filter(h => !h.apt || h.apt === apt.icao);
+    const feed = s.feedAt(T, 120).filter(it => !it.apt || it.apt === apt.icao).slice(0, 30);
+    put(el, `${liveBanner()}${filt}${X.airportPanel(apt, T, frame, s)}
+      <section class="card">${sectionHead('Holding now', esc(apt.iata || apt.icao))}${holdRows(holds, T)}</section>
+      <section class="card">${sectionHead('Feed', esc(apt.iata || apt.icao))}${feedRows(feed)}</section>
+      ${X.indiaHolds(s)}${X.reference(apt)}`);
+    return;
+  }
+  put(el, `${liveBanner()}${filt}${X.airportPanel(apt, T, frame, null)}${X.indiaHolds(direct ? s : null)}${X.reference(apt)}`);
 }
 
 function featuredCards() {
@@ -639,6 +753,15 @@ function onPanelClick(e) {
   const act = b.dataset.act;
   if (act === 'connect') { connectDirect(); return; }
   if (act === 'disconnect') { disconnectDirect(); return; }
+  if (act === 'scope') { setScope(b.dataset.scope); return; }
+  if (act === 'chart') { openChart(b.dataset.tab || 'approach'); return; }
+  if (act === 'fit-apt') { App.map.flyTo(App.focus.lat, App.focus.lon, App.map.w < 600 ? 30 : 45); return; }
+  if (act === 'filter') { setFilter({ kind: b.dataset.kind, code: b.dataset.code }); return; }
+  if (act === 'clear-filter') { setFilter(null); return; }
+  if (act === 'clear-store') { App.store.clearLocal(); toast('Saved live data cleared; showing the published snapshot.'); renderAbout(); return; }
+  if (act === 'apt') { const a = aptFrom(b.dataset.apt); if (a) { if (App.view !== 'live') setView('live'); focusAirport(a); } return; }
+  if (act === 'hold') { showRecordedHold(b.dataset.apt, b.dataset.c, +b.dataset.s); return; }
+  if (act === 'sel' && b.dataset.apt && App.focus?.icao !== b.dataset.apt) { const a = aptFrom(b.dataset.apt); if (a) focusAirport(a, { fly: false }); }
   if (act === 'unsel') { App.selected = null; App.highlight = null; if (App.replay) App.replay.focusCleared = true; return; }
   if (act === 'featured') { openReplay({ kind: 'featured', id: b.dataset.id }); return; }
   if (act === 'day') { openReplay({ kind: 'day', date: b.dataset.date }); return; }
@@ -662,6 +785,27 @@ function onPanelClick(e) {
   const a = s && s.frame(nowT()).find(x => x.i === icao);
   if (a) App.map.centerOn(a.lat, a.lon);
 }
+
+function showRecordedHold(icao, c, s) {
+  const apt = aptFrom(icao);
+  if (App.view !== 'live') setView('live');
+  if (apt && apt !== App.focus) focusAirport(apt, { fly: false });
+  const x = App.store.holds().find(h => h.apt === icao && h.c === c && Math.abs(h.s - s) < 1);
+  if (x?.path?.length > 1) App.highlight = { pts: x.path, color: 'hold', width: 3, alpha: 0.85 };
+  const lat = x?.lat ?? x?.path?.[0]?.[0] ?? apt?.lat, lon = x?.lon ?? x?.path?.[0]?.[1] ?? apt?.lon;
+  if (lat != null) App.map.flyTo(lat, lon, 25);
+  App.selected = null;
+}
+
+// ------------------------------------------------------------------ approach chart, navaids and routes dialog
+function openChart(tab) {
+  const dlg = $('#chart');
+  if (!X || !App.focus) return;
+  dlg.dataset.tab = tab;
+  dlg.innerHTML = X.chartHTML(App.focus, tab);
+  if (!dlg.open) { if (dlg.showModal) dlg.showModal(); else dlg.setAttribute('open', ''); }
+}
+function closeChart() { const dlg = $('#chart'); if (dlg.close) dlg.close(); else dlg.removeAttribute('open'); }
 
 function showEvent(ev) {
   if (!ev) return;
@@ -825,7 +969,12 @@ function renderAbout() {
   else if (App.liveKind === 'sim') mode = `${App.liveNote === 'unreachable' ? 'The live server is not answering right now, so the' : 'This is the static build. The'} Live tab replays ${esc(dateLabel(site.demo_day))} in step with the clock in Chennai, through the same detectors and model as the live server, and every replay comes from the recorded archive (${esc(periodLabel())}).${App.liveNote ? '' : ' Run the server (<code>hp serve --live adsblol</code>) for real-time data.'}`;
   else mode = 'No live feed is configured; replays, insights and the model are available.';
   $('#about-mode').innerHTML = mode;
-  $('#about-attr').textContent = App.meta?.attribution || '';
+  $('#about-attr').textContent = `${App.meta?.attribution || ''} Airports, runways and navaids: OurAirports (public domain). Coastlines: Natural Earth (public domain).`;
+  const st = App.store;
+  const n = Object.keys(st.data.airports).length;
+  $('#about-store').innerHTML = n
+    ? `The static data covers ${n} airport${n === 1 ? '' : 's'}, last updated ${esc(dayLabel(st.asOf))} ${esc(hm(st.asOf))} ${F.zone} ${st.fromBrowser ? 'by a live session in this browser' : 'in the snapshot published with this site'}. ${st.local ? '<button class="btn" data-act="clear-store">Clear the live data saved in this browser</button>' : ''}`
+    : 'No static airport data yet. Connect live to start recording it.';
   const repo = App.meta?.repo_url;
   $('#about-repo').innerHTML = repo ? `Source code: <a href="${esc(repo)}" rel="noopener">${esc(repo.replace(/^https?:\/\//, ''))}</a>` : '';
 }
@@ -884,14 +1033,97 @@ function loop(ts) {
     if (App.selected && s.trail && trails.has(App.selected)) trails.set(App.selected, s.trail(App.selected, T, 1500));
     App.map.setFrame(frame, trails, hl);
     lastT = T;
+    if (ts - lastOverlayAt > 1000) { lastOverlayAt = ts; updateOverlays(s, T, frame); }
     if (ts - lastPanelAt > 450) {
       lastPanelAt = ts;
       renderSel(T, frame, s);
       if (App.view === 'live') renderLivePanel(T, frame, s);
       else if (App.view === 'replays' && r) renderReplayLive(T, frame);
     }
-  } else if (!s && ts - lastPanelAt > 1000) { lastPanelAt = ts; renderLivePanel(T, [], null); }
+  } else if (!s && ts - lastPanelAt > 1000) {
+    lastPanelAt = ts;
+    if (App.view === 'live') renderLivePanel(T, [], null);
+    if (ts - lastOverlayAt > 1000) { lastOverlayAt = ts; updateOverlays(null, T, []); App.map.setFrame([], new Map(), App.highlight ? [App.highlight] : []); }
+  }
   App.map.draw();
+}
+
+// ------------------------------------------------------------------ search, layers and the chart dialog
+function currentFrame() { const s = source(); return s ? s.frame(nowT()) : []; }
+
+function bindExplorer() {
+  const q = $('#q'), box = $('#qres');
+  let results = [], cur = -1;
+  const close = () => { box.hidden = true; q.setAttribute('aria-expanded', 'false'); q.removeAttribute('aria-activedescendant'); };
+  const mark = () => {
+    box.querySelectorAll('[role=option]').forEach((li, k) => li.setAttribute('aria-selected', String(k === cur)));
+    if (cur >= 0) { q.setAttribute('aria-activedescendant', `qr-${cur}`); box.querySelector(`#qr-${cur}`)?.scrollIntoView({ block: 'nearest' }); }
+  };
+  const run = () => {
+    const v = q.value.trim();
+    if (!v) { close(); return; }
+    results = X.search(v, currentFrame());
+    box.innerHTML = X.resultsHTML(results);
+    box.hidden = false; q.setAttribute('aria-expanded', 'true'); cur = -1;
+  };
+  const choose = r => {
+    if (!r) return;
+    close(); q.value = ''; q.blur();
+    if (App.replay && r.kind !== 'flight') closeReplay(false);
+    if (r.kind !== 'flight' && App.view !== 'live') setView('live');
+    if (r.kind === 'airport') focusAirport(r.a);
+    else if (r.kind === 'flight') {
+      App.selected = r.f.i; App.highlight = null;
+      if (r.f.ap && r.f.ap !== App.focus.icao) focusAirport(aptFrom(r.f.ap), { fly: false });
+      App.map.flyTo(r.f.lat, r.f.lon, 30);
+    } else if (r.kind === 'airline' || r.kind === 'type') {
+      setFilter({ kind: r.kind, code: r.code });
+      if (App.map.view.s > 0.2) App.map.fitIndia();
+    } else if (r.kind === 'hold') showRecordedHold(r.x.apt, r.x.c, r.x.s);
+    else if (r.kind === 'navaid') {
+      App.map.layers.navaids = true; syncLayerBoxes();
+      App.map.flyTo(r.n.lat, r.n.lon, 25);
+    }
+  };
+  q.addEventListener('input', run);
+  q.addEventListener('focus', () => { if (q.value.trim()) run(); });
+  q.addEventListener('keydown', e => {
+    if (e.key === 'ArrowDown') { e.preventDefault(); if (box.hidden) run(); cur = Math.min(results.length - 1, cur + 1); mark(); }
+    else if (e.key === 'ArrowUp') { e.preventDefault(); cur = Math.max(-1, cur - 1); mark(); }
+    else if (e.key === 'Enter') { e.preventDefault(); choose(results[cur >= 0 ? cur : 0]); }
+    else if (e.key === 'Escape') { close(); q.blur(); }
+  });
+  box.addEventListener('pointerdown', e => { const li = e.target.closest('[data-k]'); if (li) { e.preventDefault(); choose(results[+li.dataset.k]); } });
+  q.addEventListener('blur', () => setTimeout(close, 150));
+  document.addEventListener('pointerdown', e => { if (!box.hidden && !e.target.closest('.search')) close(); });
+
+  // layers
+  try { Object.assign(App.map.layers, JSON.parse(localStorage.getItem('hp.layers') || '{}')); } catch (e) { /* ignore */ }
+  const lb = $('#layerbox');
+  $('#layers').addEventListener('click', () => { lb.hidden = !lb.hidden; $('#layers').setAttribute('aria-expanded', String(!lb.hidden)); });
+  lb.addEventListener('change', e => {
+    const k = e.target.dataset.layer;
+    if (!k) return;
+    App.map.layers[k] = e.target.checked; App.map.dirty = true;
+    try { localStorage.setItem('hp.layers', JSON.stringify(App.map.layers)); } catch (e2) { /* ignore */ }
+  });
+  document.addEventListener('pointerdown', e => { if (!lb.hidden && !e.target.closest('#layerbox, #layers')) { lb.hidden = true; $('#layers').setAttribute('aria-expanded', 'false'); } });
+  syncLayerBoxes();
+
+  // chart dialog
+  const dlg = $('#chart');
+  dlg.addEventListener('click', e => {
+    if (e.target === dlg) { closeChart(); return; }
+    const b = e.target.closest('[data-act]');
+    if (!b) return;
+    if (b.dataset.act === 'chart-close') closeChart();
+    else if (b.dataset.act === 'chart') openChart(b.dataset.tab);
+  });
+}
+
+function syncLayerBoxes() {
+  document.querySelectorAll('#layerbox input[data-layer]').forEach(i => { i.checked = !!App.map.layers[i.dataset.layer]; });
+  App.map.dirty = true;
 }
 
 // ------------------------------------------------------------------ boot
@@ -906,20 +1138,50 @@ async function boot() {
   }
   initFormats(App.meta.airport.timezone);
   const apt = App.meta.airport;
+  App.home = { ...apt, icao: apt.icao || apt.iata, runways: App.meta.runways, size: 'L' };
+  App.focus = App.home;
   App.map = new MapView($('#map'), { lat: apt.lat, lon: apt.lon, runways: App.meta.runways, rings: App.meta.rings_nm, iata: apt.iata });
+  App.map.focus.icao = App.home.icao;
   App.map.onSelect = icao => { App.selected = icao; App.highlight = null; if (App.replay) App.replay.focusCleared = true; };
+  App.map.onAirport = a => { if (App.view !== 'live' && !App.replay) setView('live'); focusAirport(App.aptByIcao.get(a.icao) || a, { fly: false }); };
+  App.map.onHold = hd => { App.selected = hd.i || null; if (hd.apt && hd.apt !== App.focus.icao) focusAirport(aptFrom(hd.apt), { fly: false }); };
   getJSON('data/basemap.json').then(bm => App.map.setBasemap(bm)).catch(() => {});
+  // reference layers and the static store (small files; the site still works without them)
+  const opt = path => getJSON(path).catch(() => null);
+  const [world, apts, navs, snap] = await Promise.all([opt('data/world.json'), opt('data/india/airports.json'), opt('data/india/navaids.json'), opt('data/india/snapshot.json')]);
+  if (world) App.map.setWorld(world);
+  if (apts?.airports?.length) {
+    App.airports = apts.airports.map(a => (a.icao === App.home.icao ? Object.assign(App.home, { ...a, ...App.home, runways: App.meta.runways }) : a));
+    if (!App.airports.includes(App.home)) App.airports.push(App.home);
+    App.aptByIcao = new Map(App.airports.map(a => [a.icao, a]));
+    App.map.setAirports(App.airports);
+  }
+  if (navs?.navaids) { App.navaids = navs.navaids; App.map.setNavaids(App.navaids); }
+  App.store.load(snap);
+  App.store.on(() => { lastOverlayAt = 0; });
+  try { const sc = localStorage.getItem('hp.scope'); if (sc === 'india' || sc === 'airport') App.scope = sc; } catch (e) { /* ignore */ }
+  X = createExplorer(App, { esc, nf, hm, hms: t => hms(t), dayLabel, zone: () => F.zone, sectionHead, source, nowT });
 
   await startLive();
   setPill();
+  bindExplorer();
 
   // controls
   document.querySelectorAll('button[data-view]').forEach(b => b.addEventListener('click', () => setView(b.dataset.view)));
   $('#panel').addEventListener('click', onPanelClick);
   $('#page-insights').addEventListener('click', onPanelClick);
+  $('#page-about').addEventListener('click', onPanelClick);
   $('#zin').addEventListener('click', () => App.map.zoomBy(1.6));
   $('#zout').addEventListener('click', () => App.map.zoomBy(1 / 1.6));
   $('#zfit').addEventListener('click', () => App.map.fit());
+  $('#zindia').addEventListener('click', () => App.map.fitIndia());
+  $('#zworld').addEventListener('click', () => App.map.fitWorld());
+  $('#zfull').addEventListener('click', () => {
+    const on = !$('#main').classList.contains('mapfull');
+    $('#main').classList.toggle('mapfull', on);
+    $('#zfull').setAttribute('aria-pressed', String(on));
+    setTimeout(() => { App.map.resize(); App.map.dirty = true; }, 0);
+  });
   $('#pp').addEventListener('click', () => {
     const r = App.replay; if (!r) return;
     if (r.T >= r.tl.end) r.T = r.tl.start;
@@ -938,6 +1200,7 @@ async function boot() {
     if (e.target.matches('input, select, textarea')) return;
     if (e.key === ' ' && App.replay) { e.preventDefault(); $('#pp').click(); }
     if (e.key === 'Escape') { App.selected = null; App.highlight = null; }
+    if (e.key === '/' && !e.ctrlKey && !e.metaKey) { e.preventDefault(); $('#q').focus(); }
   });
   const theme = () => { App.map.readColors(); };
   new MutationObserver(theme).observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme', 'class'] });

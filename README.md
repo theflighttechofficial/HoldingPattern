@@ -1,18 +1,129 @@
 # HoldingPattern
 
-**Real-time analytics for Chennai airspace from open ADS-B data.** HoldingPattern rebuilds every flight around
-Chennai International Airport (MAA) from aircraft transponder broadcasts. It finds holding patterns, go-arounds and
-diversions, estimates the fuel burned while circling, measures arrival delay the way EUROCONTROL does, and predicts
-that delay while the flight is still 100 NM out.
+> **See every holding pattern over India as it happens, from open ADS-B data, and measure what it costs.**
+
+HoldingPattern rebuilds flights from aircraft transponder broadcasts collected by volunteer receivers. It finds
+holding patterns, go-arounds and diversions at every Indian airport, shows who is coming in (airline, aircraft type,
+distance, altitude), and draws each airport's runways, approach paths, radio navaids and the routes aircraft
+actually fly. For Chennai International Airport (MAA) it goes deeper: a month of recorded replays, fuel and CO₂
+burned while circling, arrival delay measured the way EUROCONTROL does, and a model that predicts that delay while
+the flight is still 100 NM out.
 
 Built by S. Varun Vaibhav · The Flight Tech Labs.
 
+<p align="center"><img src="docs/screenshots/india-live.png" alt="The HoldingPattern world map zoomed to India: Indian airports, live aircraft coloured by phase, and the airport panel for Chennai" width="100%"></p>
+
 <p align="center"><a href="reports/sample-chennai-skies-nov-2026.html"><b>Sample report: Chennai Skies, November 2026 →</b></a></p>
 
-The project ships a responsive website (phone, tablet, desktop): **replays** of any recorded day or curated
-incident, the insights and model views, and a **Connect live** button for the aircraft flying right now. It deploys
-to Vercel as-is (static by default, live on demand), or runs as a full server with `hp serve`, which pushes the live
-map over Server-Sent Events and predicts every arrival's delay.
+The project ships a responsive website (phone, tablet, desktop) with a world map, a searchable explorer for all
+159 Indian airports, **replays** of any recorded Chennai day or curated incident, the insights and model views, and a
+**Connect live** button for the aircraft flying right now. It deploys to Vercel as-is (static by default, live on
+demand), or runs as a full server with `hp serve`, which pushes the live map over Server-Sent Events and predicts
+every arrival's delay.
+
+## Why HoldingPattern exists
+
+A holding pattern is an aircraft flying racetrack laps in the sky because the runway cannot take it yet. Every lap
+burns fuel, puts CO₂ into the air and adds minutes to a passenger's journey, yet nobody publishes how often it
+happens at Indian airports, where, or for how long. Airlines and air navigation service providers have the numbers;
+the public does not. The aircraft, however, broadcast their positions in the clear twice a second, and volunteers
+around the country pick those broadcasts up and share them. HoldingPattern is built on a handful of convictions about
+what to do with that.
+
+1. **Open data, open method.** Every input is free to use and every rule is written down. Positions come from
+   [adsb.lol](https://adsb.lol) (ODbL), airports, runways and navaids from OurAirports, coastlines from Natural Earth
+   (both public domain). There are no paid APIs, no map tiles and no keys. Anyone can rerun the whole month and get
+   the same numbers.
+2. **Measure, don't guess.** A hold is a hold because the track turned through 340° inside 12 minutes in a compact
+   area, not because it looked loopy. Each detector is a rule with its thresholds in `config/maa.yaml`. Arrival delay
+   follows EUROCONTROL's published ASMA method. The model is scored only on days it never saw, against baselines a
+   sceptic would propose first.
+3. **One analysis path.** The same detector code runs on a month of history, on the live stream processor and, as a
+   JavaScript twin, in the visitor's browser. A replayed day through the live path gives the same events as the batch
+   run, so live numbers and published numbers can be compared.
+4. **Static by default, live on demand.** A public website about airspace should cost nothing when nobody is looking.
+   The site is plain files until someone presses **Connect live**; then the browser does the detection itself. What a
+   live session sees is written back into the static data (in the browser, and by the snapshot script for the
+   published copy), so the static view is always the most recent picture anyone recorded, never a placeholder.
+5. **Say what it is, and what it is not.** The approach chart is a schematic drawn from runway coordinates, labelled
+   *not for navigation*, with a link to the official AIP charts. Entry gates are derived from tracks and called that,
+   not passed off as published waypoints. A diversion is "suspected" until the aircraft lands somewhere else. Coverage
+   gaps are reported, not papered over.
+6. **Respect the people in the data.** Only airline-style callsigns are shown. Military aircraft, VIP flights and
+   private owners are filtered out before anything is stored or drawn. The free ADS-B APIs are polled politely, with
+   back-off when they say no.
+
+## Screenshots
+
+| | |
+|---|---|
+| ![Chennai terminal area on a recorded day, with arrivals in blue, departures in green and the Coming in list naming airline and aircraft type](docs/screenshots/chennai-terminal.png) | ![Search results for an airport, flights, an airline and an aircraft type](docs/screenshots/search.png) |
+| **Chennai terminal area.** Arrivals blue, departures green, holds orange. The panel lists who is coming in with airline, type, distance, altitude and an estimate at current speed. | **Search.** Airports by code, name or city; flights by callsign or flight number (6E 2002); airlines; aircraft types; recorded holds; navaids. Press `/` to start typing. |
+| ![Approach chart dialog: runways with extended centrelines and mile ticks, navaids and a 3 degree glide path table](docs/screenshots/approach-chart.png) | ![Navaids and observed entry gates around an airport](docs/screenshots/navaids.png) |
+| **Approach chart.** Extended centrelines with a tick every mile, the runway in use (live or last recorded), aircraft on final, nearby VOR/NDB/DME with frequencies, and a 3° glide-path table. | **Navaids and waypoints.** Radio navaids within 60 NM with frequency and bearing, plus entry gates derived from where recorded arrivals crossed 40 NM. |
+| ![Bengaluru airport panel showing static data: last recorded traffic counts and the arrivals that were coming in](docs/screenshots/airport-panel.png) | ![Replay of the Diwali-night diversion: a five-lap hold west of Chennai](docs/screenshots/replay-diwali.png) |
+| **Any Indian airport.** Bengaluru, not connected: the last recorded picture with its age, and who was coming in (airline, flight number, type, distance). Live when connected. | **Replays.** The Diwali-night diversion: IGO2002 holds five laps at 11,000 ft, then turns for Bengaluru. |
+
+<p align="center"><img src="docs/screenshots/mobile.png" alt="HoldingPattern on a phone: map above, airport panel below, tab bar at the bottom" width="300"></p>
+
+## The India explorer
+
+The map covers the whole world (Web Mercator, drawn on a canvas from Natural Earth coastlines at three levels of
+detail) and knows every Indian airport with an ICAO code, scheduled service or an IATA code: 159 airports, their
+runway ends and 318 radio navaids in and around India.
+
+* **Find anything.** The search box takes an airport code (BLR, VOBL), a city or name ("Pune"), a flight
+  ("IGO2002" or "6E 2002"), an airline ("Akasa"), an aircraft type ("A320neo", "B738"), a navaid ident ("MMV") or
+  "hold". Choosing an airport flies the map there and opens its panel; an airline or a type filters the map and lists
+  the matching flights.
+* **Holding patterns, everywhere.** Holds in progress are marked on the map at any zoom with an orange racetrack, and
+  airports with aircraft holding get an orange dot, so a hold over Guwahati can be spotted from the India view. Holds
+  are attributed to the nearest airport within 80 NM. Recorded holds stay on the map and in the panel (newest first,
+  30 days, up to 60 per airport), each one clickable to fly to it and draw its path.
+* **Who is coming in.** For the airport in focus: arrivals and departures with airline name, flight number, aircraft
+  type (ICAO designator and full name), distance, bearing, altitude and an estimate at current ground speed, plus
+  bars for the airline and type mix that filter the map when clicked.
+* **Approach charts, waypoints and routings.** Each airport has a dialog with three tabs. *Approach*: runways,
+  extended centrelines to 10 NM with mile ticks, runway in use, aircraft on final, nearby navaids, and a 3° glide-path
+  altitude table for every runway end. *Navaids & waypoints*: VOR, DME, NDB and TACAN within 60 NM with frequency,
+  bearing and distance, and the entry gates arrivals actually use. *Routes*: recorded arrival tracks into the airport,
+  grouped by the direction they came from, with runway and aircraft type. Approach paths, routes, holds and navaids are
+  also map layers (the layers button).
+* **Larger map.** On a desktop the full-screen button hides the panel; the IN and globe buttons jump to India or the
+  whole world.
+
+Official charts, STARs and SIDs for Indian airports are published in the
+[AAI eAIP](https://aim-india.aai.aero/); the dialog links there. Named RNAV waypoints and procedures are not part of
+the open data used here, which is why HoldingPattern shows what aircraft actually flew instead.
+
+### Live and static data
+
+```mermaid
+flowchart LR
+  B[Bundled snapshot<br/>data/india/snapshot.json] --> S[(Static store<br/>in the browser)]
+  L[localStorage<br/>earlier live sessions] --> S
+  S --> P[Airport panels,<br/>holds, routes, charts]
+  C[Connect live] --> A["/api/live<br/>focus area + India sweep"]
+  A --> E[engine.js<br/>in the browser]
+  E --> P
+  E -- every 30 s --> S
+  E -- on disconnect --> S
+  U[scripts/update-static.mjs<br/>scheduled] --> A2["/api/live tiles"] --> E2[engine.js in Node] --> B
+```
+
+* **Not connected:** every airport shows static data, the last picture recorded there (traffic counts, inbound list,
+  airline and type mix, runway in use, recorded holds and arrival routes) with its age. The Chennai traffic keeps
+  replaying a recorded day in step with the clock, through the same detectors and model as the server.
+* **Connected:** the browser asks the deployment's `/api/live` function for one area every 2 seconds: the focused
+  airport's surroundings every 6 seconds and, in between, the next of 15 overlapping 250 NM circles that cover every
+  Indian airport (each revisited about every 45 seconds). The free ADS-B APIs refuse bursts, so the page backs off
+  when refused and the CDN caches tiles for 20 seconds, keeping the upstream load under one request a second however
+  many people watch. Choose **This airport** in the banner for a lighter feed of the focused area every 5 seconds.
+* **Static data updates itself.** Every 30 seconds, and when you disconnect, the live engine condenses what it saw
+  into the static store's format and merges it in: the traffic picture is replaced by the newer one, holds and routes
+  accumulate. The browser keeps the result in localStorage. `node scripts/update-static.mjs` does the same from
+  Node (the same function, engine and merge) and rewrites the bundled snapshot; run it on a schedule and redeploy to
+  refresh the published copy.
 
 ## What a month of real data shows (1–30 November 2026)
 
@@ -95,7 +206,7 @@ hp run-local --source adsblol
 
 | View | What it shows |
 |---|---|
-| **Live** | Every commercial aircraft within 130 NM on a canvas map, coloured by phase (arriving, departing, holding, other), with trails, a live feed of landings, take-offs, holds, go-arounds and diversions, the airport state (arrivals and departures in the last hour, runway in use, median extra arrival time) and the model's prediction for each arrival as it crosses 100 NM, scored when it lands. Tap an aircraft for altitude, speed, track, vertical rate and its altitude profile. |
+| **Live** | A world map with every Indian airport, a search box, and the airport panel for the airport in focus (live or static, see [The India explorer](#the-india-explorer)). For Chennai: every commercial aircraft within 130 NM on a canvas map, coloured by phase (arriving, departing, holding, other), with trails, a live feed of landings, take-offs, holds, go-arounds and diversions, the airport state (arrivals and departures in the last hour, runway in use, median extra arrival time) and the model's prediction for each arrival as it crosses 100 NM, scored when it lands. Tap an aircraft for altitude, speed, track, vertical rate and its altitude profile. |
 | **Replays** | Six curated incidents from November 2026 (the Diwali-night diversion, the afternoon holding waves, go-arounds) and any recorded day, with play, pause, 1–300× speed, a timeline marked with every hold, go-around and diversion, and "jump to" for each event. |
 | **Insights** | The month in numbers and charts (holding minutes per day, extra arrival time by day and hour, holding by airline, the map of every hold), with a replay button on every hold, go-around and diversion. |
 | **Model** | Error against baselines, what drives the prediction, predicted against actual for every test arrival, and a live scoreboard. |
@@ -119,11 +230,17 @@ Replays are compact JSON: one flat integer list per aircraft with delta-coded ti
 for a whole day at 30-second steps, cached on disk after the first request.
 
 Deploying: import the repository into Vercel and press Deploy; `vercel.json` does the rest. The site is static by
-default (insights, model, every replay, a recorded day on the clock). **Connect live** switches it to the aircraft
-flying now: the page polls the deployment's `/api/live` function (one ADS-B snapshot per call, cached 4 s at the
-CDN) and runs the detectors in the browser (`site/js/engine.js`), so nothing runs while nobody is connected.
+default (insights, model, every replay, a recorded day on the clock, static data for every Indian airport).
+**Connect live** switches it to the aircraft flying now: the page polls the deployment's `/api/live` function (one
+ADS-B snapshot per call: `?lat=&lon=&r=` for the focused airport, cached 4 s at the CDN, or `?tile=0..14` for the
+India sweep, cached 20 s) and runs the detectors in the browser (`site/js/engine.js`), so nothing runs while nobody
+is connected.
 Details and local runs, including Windows: [docs/DEPLOY.md](docs/DEPLOY.md). Replaying recorded days uses the
 model trained only on 1–23 November, so predictions on later days are out-of-sample.
+
+Reference layers for the India explorer are built by `python scripts/make_india_data.py` (OurAirports airports,
+runways and navaids; Natural Earth land at 1:110m and 1:50m) into `src/holdingpattern/web/static/data/`, and the
+static snapshot by `node scripts/update-static.mjs --minutes 15`. Both also write into `site/data/`.
 
 Every setting lives in `config/maa.yaml`; override any value with an environment variable such as
 `HP_KAFKA__BOOTSTRAP=redpanda:9092` or `HP_HOLDING__MIN_TURN_DEG=330`. Another airport needs only a new YAML file
@@ -194,12 +311,21 @@ src/holdingpattern/
   web/replays.py, data.py     compact replays of recorded windows and days; insights/model for the API
   web/export.py               static build (simulated live + replays) into site/
   web/static/                 the website: vanilla JS modules, canvas map, browser live engine, no external requests
+    js/map.js                 world map (Web Mercator canvas): coastlines, airports, navaids, approaches, holds, routes
+    js/engine.js              browser live engine: phases, holds, landings, go-arounds, per-airport attribution
+    js/store.js               static store: bundled snapshot + live updates kept in localStorage
+    js/explore.js             search, airport panel, approach chart / navaids / routes dialog
+    js/ref.js                 airline ICAO codes and aircraft type designators
+    data/world.json           Natural Earth land, whole world plus South Asia detail
+    data/india/               airports and runways, navaids, static snapshot
 site/                         the built website that Vercel serves (hp export-site rewrites it)
-api/live.js                   Vercel Function behind "Connect live": one ADS-B snapshot per call
+api/live.js                   Vercel Function behind "Connect live": focus area or one India sweep tile per call
 scripts/vercel-build.mjs      Vercel build step; vercel.json and .vercelignore configure the project
+scripts/make_india_data.py    builds the world and India reference layers from OurAirports and Natural Earth
+scripts/update-static.mjs     records the India sweep and merges it into the static snapshot
   bus/                        Redpanda/Kafka and in-memory buses
 grafana/                      provisioned ClickHouse datasource + live dashboard
-tests/                        35 tests on synthetic trajectories, parsers, KPIs, both pipelines and the website
+tests/                        41 tests on synthetic trajectories, parsers, KPIs, both pipelines and the website
 ```
 
 ## Testing
@@ -212,14 +338,20 @@ The suite flies synthetic aircraft through racetrack holds, orbits, S-turns, tro
 go-arounds and departures, checks runway assignment for each runway, the trace and API parsers, the METAR decoder,
 the ASMA references, DuckDB round trips, and the stream processor end to end (live hold flag, closure, airport state).
 The website tests check the replay encoding against a Python twin of the browser decoder, run a recorded day
-through the live hub, call every API endpoint and build the static site.
+through the live hub, call every API endpoint and build the static site. With Node.js installed they also run the
+Vercel function (filters, fallback, India tiles, focus points), the build script, and the browser engine on the
+synthetic arrival, both for Chennai alone and with a list of airports (hold and landing attributed to the nearest
+airport, snapshot and store merge).
 The ClickHouse DDL and every Grafana query were also run against an embedded ClickHouse engine (chDB).
 
 ## Data, licences and responsible use
 
 * Flight data: [adsb.lol](https://adsb.lol) open data, **ODbL 1.0**. Credit adsb.lol, and publish any derived
   database under ODbL too. The live API is free and keyless; poll politely (default every 5 s).
-* Airports and runways: [OurAirports](https://ourairports.com) (public domain). Basemap: Natural Earth (public domain).
+* Airports, runways and navaids: [OurAirports](https://ourairports.com) (public domain). Coastlines: Natural Earth
+  (public domain). The map draws coastlines only, no national borders.
+* Approach charts in the site are schematics from runway coordinates and recorded tracks, **not for navigation**.
+  Official charts are in the [AAI eAIP](https://aim-india.aai.aero/).
 * Weather: aviationweather.gov (live) and the Iowa Environmental Mesonet archive (history).
 * HoldingPattern reports commercial traffic only: airline-style callsigns, military aircraft excluded, nothing about
   private owners.
@@ -229,7 +361,11 @@ The ClickHouse DDL and every Grafana query were also run against an embedded Cli
 ## Limits
 
 Coverage depends on volunteer receivers, so some flights are partial or missing (about 190 of Chennai's ~235 daily
-arrivals were reconstructed). Diversions are inferred from tracks, not airline data. Fuel numbers are model estimates.
+arrivals were reconstructed), and coverage elsewhere in India is thinner still: the sweep sees whatever the volunteer
+network sees. Because the India sweep revisits each area about every 45 seconds, holds away from the focused airport
+are detected from sparser positions than Chennai's history (the engine tolerates 60-second gaps there), so short or
+tight holds can be missed. Runway coordinates for a few small airports are missing in OurAirports and are rebuilt
+from heading and length (marked `approx` in `airports.json`). Diversions are inferred from tracks, not airline data. Fuel numbers are model estimates.
 The live stack is built and configured here, but its container images and live APIs could not be reached from the
 build environment, so the live path was verified by replaying real days through the stream processor rather than
 against the running services.

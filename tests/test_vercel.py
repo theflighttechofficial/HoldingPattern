@@ -124,3 +124,91 @@ def test_browser_engine_detects_hold_and_landing(cfg, tmp_path):
     hold = next(f for f in out["feed"] if f["kind"] == "hold")
     assert hold["laps"] >= 1
     assert out["state"]["arrivals_60m"] == 1
+
+
+AREAS = r"""
+const live = require(process.argv[2]);
+const mk = () => { const r = { headers: {} }; r.setHeader = (k, v) => { r.headers[k] = v; };
+  r.status = c => { r.code = c; return r; }; r.json = b => { r.body = b; return r; }; return r; };
+(async () => {
+  const urls = [];
+  global.fetch = async url => { urls.push(url); return { ok: true, json: async () => ({ now: 1796200000, ac: [] }) }; };
+  const out = { tiles: live.TILES.length, areas: {
+    tile: live.area({ tile: '3' }), bad: live.area({ tile: '99' }),
+    point: live.area({ lat: '13.03', lon: '77.61', r: '500' }), dflt: live.area({}) } };
+  let r = mk(); await live({ query: { tile: '3' } }, r); out.tileRes = { code: r.code, cache: r.headers['Cache-Control'], tile: r.body.tile, n: r.body.tiles };
+  r = mk(); await live({ query: { tile: 'x' } }, r); out.badRes = r.code;
+  r = mk(); await live({ query: { lat: '28.56', lon: '77.1' } }, r); out.pointRes = { code: r.code, r: r.body.r, center: r.body.center };
+  out.urls = urls;
+  console.log(JSON.stringify(out));
+})();
+"""
+
+
+def test_live_function_tiles_and_points(tmp_path):
+    """India sweep tiles and focus-point requests: validated, rounded for the CDN cache, cached longer for tiles."""
+    script = tmp_path / "areas.cjs"
+    script.write_text(AREAS)
+    run = subprocess.run([NODE, str(script), str(ROOT / "api" / "live.js")], capture_output=True, text=True, timeout=60)
+    assert run.returncode == 0, run.stderr
+    out = json.loads(run.stdout)
+    a = out["areas"]
+    assert a["tile"]["r"] == 250 and a["tile"]["tile"] == 3 and "error" in a["bad"]
+    assert a["point"] == {"lat": 13.0, "lon": 77.5, "r": 250, "maxAge": 4}
+    assert a["dflt"]["r"] == 130
+    assert out["tileRes"] == {"code": 200, "cache": "public, max-age=0, s-maxage=20, stale-while-revalidate=20", "tile": 3, "n": out["tiles"]}
+    assert out["badRes"] == 400
+    assert out["pointRes"]["r"] == 130 and out["pointRes"]["center"] == [28.5, 77.0]
+    assert out["urls"][1].endswith("/v2/point/28.5/77/130")
+
+
+ENGINE_MULTI = r"""
+import { readFileSync } from 'node:fs';
+const { LiveEngine, runwayHeadings } = await import(process.argv[2]);
+const { mergeSnapshot } = await import(process.argv[3]);
+const snaps = JSON.parse(readFileSync(process.argv[4], 'utf8'));
+const airports = JSON.parse(readFileSync(process.argv[5], 'utf8')).airports.filter(a => ['VOMM', 'VOBL', 'VOTP', 'VOPC'].includes(a.icao));
+const home = airports.find(a => a.icao === 'VOMM');
+const eng = new LiveEngine(home, runwayHeadings(home.runways), { airports });
+const feed = []; let tick = null;
+for (const s of snaps) { const out = eng.ingest(s); feed.push(...out.feed); tick = out.tick; }
+const snap = eng.snapshot(snaps[snaps.length - 1].now);
+const merged = mergeSnapshot(mergeSnapshot(null, snap), snap);
+console.log(JSON.stringify({
+  kinds: feed.map(f => [f.kind, f.apt ?? null]), airports: Object.keys(snap.airports),
+  holds: snap.airports.VOMM?.holds.length, routes: snap.airports.VOMM?.routes.length, route: snap.airports.VOMM?.routes[0],
+  mergedHolds: merged.airports.VOMM.holds.length, state: tick.state, perAirport: tick.airports,
+}));
+"""
+
+
+def test_browser_engine_attributes_to_nearest_airport(cfg, tmp_path):
+    """The India explorer: with a list of airports, events go to the nearest one and snapshot() feeds the static store."""
+    from test_pipeline import arrival_with_hold
+
+    pos = arrival_with_hold(cfg, t0=1_794_200_000.0).sort_values("ts")
+    snaps, t = [], float(pos["ts"].min())
+    while t <= float(pos["ts"].max()) + 400:
+        w = pos[(pos["ts"] <= t) & (pos["ts"] > t - 60)]
+        ac = []
+        if len(w):
+            r = w.iloc[-1]
+            ground = bool(r["on_ground"])
+            ac.append([r["icao"], r["callsign"], "A20N", float(r["lat"]), float(r["lon"]),
+                       None if ground else float(r["alt_baro"]), int(ground), float(r["gs"]), float(r["track"]),
+                       None, None, round(t - float(r["ts"]), 1)])
+        snaps.append({"now": t, "source": "test", "ac": ac})
+        t += 5
+    (tmp_path / "snaps.json").write_text(json.dumps(snaps))
+    (tmp_path / "run.mjs").write_text(ENGINE_MULTI)
+    js = ROOT / "src" / "holdingpattern" / "web" / "static"
+    run = subprocess.run([NODE, str(tmp_path / "run.mjs"), (js / "js" / "engine.js").as_uri(), (js / "js" / "store.js").as_uri(),
+                          str(tmp_path / "snaps.json"), str(js / "data" / "india" / "airports.json")],
+                         capture_output=True, text=True, timeout=60)
+    assert run.returncode == 0, run.stderr
+    out = json.loads(run.stdout)
+    kinds = [tuple(k) for k in out["kinds"]]
+    assert ("hold_start", "VOMM") in kinds and ("hold", "VOMM") in kinds and ("landing", "VOMM") in kinds
+    assert "VOMM" in out["airports"] and out["holds"] == 1 and out["mergedHolds"] == 1   # merging twice keeps one
+    assert out["routes"] == 1 and out["route"]["rw"] == "07" and len(out["route"]["pts"]) >= 4
+    assert out["state"]["arrivals_60m"] == 1 and out["perAirport"]["VOMM"]["l60"] == 1

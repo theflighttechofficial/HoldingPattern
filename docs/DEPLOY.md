@@ -28,8 +28,9 @@ How the pieces fit:
 |---|---|
 | `site/` | The prebuilt static site (HTML, CSS, JavaScript and the JSON data for insights, model and replays) |
 | `scripts/vercel-build.mjs` | Vercel's build step: checks `site/`, copies it to `dist/` and switches on the Connect button |
-| `api/live.js` | Vercel Function behind Connect: fetches one snapshot of aircraft around Chennai from adsb.lol (airplanes.live as a fallback) and returns it compactly; Vercel's CDN caches each answer for 4 seconds |
-| `site/js/engine.js` | Runs in the browser while connected: flight phases, landings and take-offs with runway, holding patterns, go-arounds and emergency squawks, from the snapshots it collects |
+| `api/live.js` | Vercel Function behind Connect: fetches one snapshot of aircraft from adsb.lol (airplanes.live as a fallback) and returns it compactly. No query: 130 NM around Chennai. `?lat=&lon=&r=`: around the focused airport (cached 4 s). `?tile=0..14`: one 250 NM circle of the India sweep (cached 20 s) |
+| `site/js/engine.js` | Runs in the browser while connected: flight phases, landings and take-offs with runway, holding patterns, go-arounds and emergency squawks, each attributed to the nearest Indian airport, from the snapshots it collects |
+| `site/js/store.js`, `site/data/india/snapshot.json` | The static data shown when nobody is connected; live sessions merge newer data into it (kept in the visitor's browser) |
 | `vercel.json`, `.vercelignore` | Build command, output folder, function settings and cache headers; the Python pipeline is not uploaded |
 
 Live mode shows real positions and detections. Model predictions need traffic history, so they appear in
@@ -37,6 +38,17 @@ Replays and on the Model tab, and live in the full Python server below.
 
 To change the data sources, set the environment variable `LIVE_SOURCES` in the Vercel project (for example
 `airplaneslive,adsblol`) and redeploy.
+
+### Refreshing the India reference data and the static snapshot
+
+```bash
+python scripts/make_india_data.py            # airports, runways, navaids (OurAirports) and coastlines (Natural Earth)
+node scripts/update-static.mjs --minutes 15  # record the India sweep and merge it into data/india/snapshot.json
+```
+
+Both write into `src/holdingpattern/web/static/data/` and `site/data/`. Commit `site/` and push to redeploy. To keep
+the published snapshot fresh, run the second command on a schedule (a cron job, or a CI workflow that commits the
+file); visitors' browsers already update their own copy whenever they connect live.
 
 ### Refreshing the recorded data
 

@@ -16,4 +16,4 @@ jobs:
         with:
           node-version: "22"
       - name: Check website JavaScript syntax
-        run: for f in src/holdingpattern/web/static/js/*.js site/js/*.js api/live.js scripts/vercel-build.mjs; do node --check "$f"; done
+        run: for f in src/holdingpattern/web/static/js/*.js site/js/*.js api/live.js scripts/vercel-build.mjs scripts/update-static.mjs; do node --check "$f"; done

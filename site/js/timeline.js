@@ -259,10 +259,10 @@ export class LiveState {
     this.now = msg.now; this.recvAt = performance.now(); this.seq = msg.seq;
     const seen = new Set();
     for (const r of msg.ac) {
-      const [i, c, t, lat, lon, alt, trk, gs, ph, vr, age] = r;
+      const [i, c, t, lat, lon, alt, trk, gs, ph, vr, age, ap, d] = r;
       seen.add(i);
       const old = this.ac.get(i);
-      const anchor = { i, c, t, lat, lon, alt, trk, gs, ph, vr, at: msg.now + (age || 0) };
+      const anchor = { i, c, t, lat, lon, alt, trk, gs, ph, vr, at: msg.now + (age || 0), ap: ap ?? null, d: d ?? null };
       let off = [0, 0];
       if (old && !fresh) { // blend from where the plane is drawn now to the new report
         const drawn = this.extrapolate(old, prevT);
@@ -281,6 +281,7 @@ export class LiveState {
     for (const i of [...this.ac.keys()]) if (!seen.has(i)) { this.ac.delete(i); this.trailsMap.delete(i); }
     this.holds = msg.holds || [];
     this.state = msg.state || {};
+    this.airports = msg.airports || null;   // per-airport counts from the browser engine (India explorer)
   }
 
   addFeed(items) {
@@ -336,7 +337,13 @@ export class LiveState {
 
   kpisAt(T, frame) {
     let air100 = 0;
-    for (const a of frame) if (a.ph !== PH.GROUND && distNm(a.lat, a.lon, this.apt.lat, this.apt.lon) <= 100) air100++;
-    return { ...this.state, airborne_100nm: air100, holding_now: this.holdsAt().length };
+    const icao = this.apt.icao;
+    for (const a of frame) {
+      if (a.ph === PH.GROUND) continue;
+      const attributed = a.ap != null && icao;
+      if (attributed ? a.ap === icao : distNm(a.lat, a.lon, this.apt.lat, this.apt.lon) <= 100) air100++;
+    }
+    const holds = this.holdsAt().filter(h => !h.apt || !icao || h.apt === icao);
+    return { ...this.state, airborne_100nm: air100, holding_now: holds.length };
   }
 }

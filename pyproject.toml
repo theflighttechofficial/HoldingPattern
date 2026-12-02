@@ -39,7 +39,8 @@ hp = "holdingpattern.cli:main"
 where = ["src"]
 
 [tool.setuptools.package-data]
-holdingpattern = ["report/*.html", "report/*.json", "web/static/*.html", "web/static/*.css", "web/static/js/*.js"]
+holdingpattern = ["report/*.html", "report/*.json", "web/static/*.html", "web/static/*.css", "web/static/js/*.js",
+                  "web/static/data/*.json", "web/static/data/india/*.json"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
