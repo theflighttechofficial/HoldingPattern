@@ -391,3 +391,6 @@ svg.plan .route { fill: none; stroke: var(--s1); stroke-width: 1.3; opacity: .45
 svg.plan .gate { fill: var(--s1); }
 svg.plan .ac { fill: var(--s1); stroke: var(--surface); stroke-width: 1.5; }
 svg.plan .north { fill: var(--ink); }
+
+/* visible to screen readers and crawlers, not drawn */
+.sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }

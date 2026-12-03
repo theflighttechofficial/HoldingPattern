@@ -2,6 +2,8 @@
 
 > **See every holding pattern over India as it happens, from open ADS-B data, and measure what it costs.**
 
+**Live site: [holding-pattern-two.vercel.app](https://holding-pattern-two.vercel.app/)**
+
 HoldingPattern rebuilds flights from aircraft transponder broadcasts collected by volunteer receivers. It finds
 holding patterns, go-arounds and diversions at every Indian airport, shows who is coming in (airline, aircraft type,
 distance, altitude), and draws each airport's runways, approach paths, radio navaids and the routes aircraft
@@ -9,7 +11,7 @@ actually fly. For Chennai International Airport (MAA) it goes deeper: a month of
 burned while circling, arrival delay measured the way EUROCONTROL does, and a model that predicts that delay while
 the flight is still 100 NM out.
 
-Built by S. Varun Vaibhav · The Flight Tech Labs.
+Built by S. Varun Vaibhav · [The Flight Tech Labs](https://theflighttechlabs.vercel.app/) · [Portfolio](https://lumisphere-nine.vercel.app/).
 
 <p align="center"><img src="docs/screenshots/india-live.png" alt="The HoldingPattern world map zoomed to India: Indian airports, live aircraft coloured by phase, and the airport panel for Chennai" width="100%"></p>
 

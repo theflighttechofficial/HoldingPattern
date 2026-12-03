@@ -1,0 +1,5 @@
+# HoldingPattern: every page may be crawled and indexed.
+User-agent: *
+Allow: /
+
+Sitemap: https://holding-pattern-two.vercel.app/sitemap.xml

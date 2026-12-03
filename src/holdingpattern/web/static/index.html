@@ -3,10 +3,69 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="description" content="Holding patterns, arrivals and go-arounds at every Indian airport, live from open ADS-B data, with a month of Chennai (MAA) replays, insights and a delay model.">
+<title>HoldingPattern: live holding patterns and flight tracking at Indian airports</title>
+<meta name="description" content="Live flight tracker for Indian airspace. See holding patterns, arrivals, go-arounds, airlines and aircraft types at all 159 Indian airports from open ADS-B data, with Chennai (MAA) replays and a delay model.">
+<meta name="author" content="Varun Vaibhav.S">
+<link rel="canonical" href="https://holding-pattern-two.vercel.app/">
+<link rel="sitemap" type="application/xml" href="/sitemap.xml">
 <meta name="theme-color" content="#f6f7f8" media="(prefers-color-scheme: light)">
 <meta name="theme-color" content="#0b0b0b" media="(prefers-color-scheme: dark)">
-<title>HoldingPattern · Indian airspace</title>
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="HoldingPattern">
+<meta property="og:locale" content="en_IN">
+<meta property="og:url" content="https://holding-pattern-two.vercel.app/">
+<meta property="og:title" content="HoldingPattern: live holding patterns at Indian airports">
+<meta property="og:description" content="Every holding pattern over India as it happens, from open ADS-B data: arrivals, go-arounds, airlines and aircraft types at 159 airports.">
+<meta property="og:image" content="https://holding-pattern-two.vercel.app/og-image.png">
+<meta property="og:image:width" content="1440">
+<meta property="og:image:height" content="900">
+<meta property="og:image:alt" content="Map of India with live aircraft around Indian airports">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="HoldingPattern: live holding patterns at Indian airports">
+<meta name="twitter:description" content="Every holding pattern over India as it happens, from open ADS-B data: arrivals, go-arounds, airlines and aircraft types at 159 airports.">
+<meta name="twitter:image" content="https://holding-pattern-two.vercel.app/og-image.png">
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@graph": [
+    {
+      "@type": "WebSite",
+      "@id": "https://holding-pattern-two.vercel.app/#website",
+      "url": "https://holding-pattern-two.vercel.app/",
+      "name": "HoldingPattern",
+      "inLanguage": "en-IN",
+      "author": { "@id": "https://holding-pattern-two.vercel.app/#author" }
+    },
+    {
+      "@type": "WebApplication",
+      "@id": "https://holding-pattern-two.vercel.app/#app",
+      "name": "HoldingPattern",
+      "url": "https://holding-pattern-two.vercel.app/",
+      "description": "Live flight tracker for Indian airspace that detects holding patterns, go-arounds and diversions at Indian airports from open ADS-B data and measures the extra arrival time they cost.",
+      "applicationCategory": "TravelApplication",
+      "operatingSystem": "Any (web browser)",
+      "isAccessibleForFree": true,
+      "offers": { "@type": "Offer", "price": "0", "priceCurrency": "INR" },
+      "image": "https://holding-pattern-two.vercel.app/og-image.png",
+      "screenshot": "https://holding-pattern-two.vercel.app/og-image.png",
+      "keywords": "holding pattern, ADS-B, flight tracker India, Chennai airport, MAA, Indian airports, go-around, air traffic, aviation analytics",
+      "codeRepository": "https://github.com/theflighttechofficial/HoldingPattern",
+      "author": { "@id": "https://holding-pattern-two.vercel.app/#author" }
+    },
+    {
+      "@type": "Person",
+      "@id": "https://holding-pattern-two.vercel.app/#author",
+      "name": "Varun Vaibhav.S",
+      "url": "https://lumisphere-nine.vercel.app/",
+      "sameAs": [
+        "https://github.com/theflighttechofficial",
+        "https://lumisphere-nine.vercel.app/",
+        "https://theflighttechlabs.vercel.app/"
+      ]
+    }
+  ]
+}
+</script>
 <link rel="stylesheet" href="app.css">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect x='5' y='9' width='22' height='14' rx='7' fill='none' stroke='%23f47230' stroke-width='3.2'/%3E%3C/svg%3E">
 </head>
@@ -32,7 +91,14 @@
 </header>
 
 <main id="main" data-view="live">
-  <section id="mapwrap" class="mapwrap" aria-label="Map of the Chennai terminal area">
+  <h1 class="sr-only">HoldingPattern: live holding patterns, arrivals and flight tracking at Indian airports</h1>
+  <noscript>
+    <div class="prose">
+      <p>HoldingPattern is a live flight tracker for Indian airspace. It shows holding patterns, arrivals, go-arounds, airlines and aircraft types at all 159 Indian airports from open ADS-B data, with a month of Chennai (MAA) replays and a delay model. Turn on JavaScript to see the map.</p>
+      <p>Source code: <a href="https://github.com/theflighttechofficial/HoldingPattern">github.com/theflighttechofficial/HoldingPattern</a></p>
+    </div>
+  </noscript>
+  <section id="mapwrap" class="mapwrap" aria-label="Live map of Indian airspace">
     <canvas id="map" role="img" aria-label="World map with Indian airports and the aircraft around them. The lists beside the map give the same information as text."></canvas>
     <div class="search" role="search">
       <svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="8.5" cy="8.5" r="5.5"/><path d="M13 13l4.5 4.5"/></svg>
@@ -118,6 +184,21 @@
       <h2>Data</h2>
       <p id="about-attr"></p>
       <p id="about-repo"></p>
+      <h2>More projects by the author</h2>
+      <p>HoldingPattern is built by Varun Vaibhav.S. Other sites and projects:</p>
+      <ul class="more-sites">
+        <li><a href="https://theflighttechlabs.vercel.app/">TheFlightTechLabs</a>: every project, download and link in one place</li>
+        <li><a href="https://lumisphere-nine.vercel.app/">Lumisphere</a>: personal portfolio, an interactive study of light and ambience</li>
+        <li><a href="https://navik-simulator.vercel.app/">NAVIK Simulator</a>: simulator for an autonomous driving bot built for Indian roads</li>
+        <li><a href="https://rigforge-livid.vercel.app/">RigForge</a>: PC hardware platform for building, simulating and benchmarking rigs</li>
+        <li><a href="https://oru-payanam-aayiram-kathaigal-xe6d-omega.vercel.app/">Oru Payanam Aayiram Kathaigal</a>: interactive story of Tamil Nadu's vintage TNSTC bus culture</li>
+        <li><a href="https://kumarikandam-the-lost-mythology.vercel.app/">Kumarikandam</a>: the mythological lost continent of Kumarikandam (Lemuria)</li>
+        <li><a href="https://cooked-the-profile-roaster.vercel.app/">Cooked</a>: AI profile analyser and roaster</li>
+        <li><a href="https://home-finder-plus-rent-buy-sell.vercel.app/">HomeFinder+</a>: real estate search for renting, buying and selling</li>
+        <li><a href="https://deivayanaipetclinic.online/">Paws Care</a>: website of Deivayanai Pet Clinic</li>
+        <li><a href="https://github.com/theflighttechofficial/ResumeForge-AI-WindowsApp/releases/latest">ResumeForge AI</a>: Windows app that tailors a resume for ATS with a private local AI</li>
+        <li><a href="https://github.com/theflighttechofficial">All projects on GitHub</a></li>
+      </ul>
     </article>
   </section>
 </main>
