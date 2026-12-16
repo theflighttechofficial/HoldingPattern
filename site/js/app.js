@@ -902,15 +902,43 @@ async function renderModel() {
         <section class="card"><h2>What drives the prediction</h2><p class="sub">Extra minutes of error when the input is shuffled (permutation importance)</p>
           <ul class="imp">${imp.map(x => `<li><span>${esc(x.label)}</span><span class="v">${nf(x.value, 2)} min</span><div class="bar"><i style="width:${(x.value / maxImp) * 100}%"></i></div></li>`).join('')}</ul></section>
       </div>
+      ${rollingCards(m)}
       <section class="card" style="margin-top:14px"><h2>Predicted against actual</h2><p class="sub">Each dot is one test arrival. On the dashed line the prediction was exact; hover or tap a dot.</p>${scatter(M.test_predictions || [])}</section>
       <section class="card" style="margin-top:14px"><h2>Live scoreboard</h2><p class="sub">Predictions made in this session whose flight has landed</p><div id="scoreboard"></div></section>
-      <p class="note" style="margin-top:18px">${m.weather_features ? '' : 'Weather (METAR) was not available for training, so the model sees fog and storms only through their effect on traffic. '}Model trained ${esc(String(m.trained_at || '').slice(0, 10))}.</p>
+      <p class="note" style="margin-top:18px">${m.weather_features ? `Weather comes from the Chennai METAR (wind, gusts, visibility, cloud base, rain, thunderstorm, haze, crosswind on the runway in use), the latest report no more than 3 hours old${m.metar_coverage != null ? `, available for ${nf(m.metar_coverage * 100)}% of arrivals` : ''}. ` : 'Weather (METAR) was not available for training, so the model sees fog and storms only through their effect on traffic. '}Model trained ${esc(String(m.trained_at || '').slice(0, 10))}.</p>
     </div>`;
     el.dataset.done = '1';
     bindChartTips(el);
     bindScatter(el);
   }
   renderScoreboard();
+}
+
+// Week-by-week (rolling-origin) results, the weather ablation and wet against dry hours, from metrics.json.
+function rollingCards(m) {
+  const R = m.rolling;
+  if (!R || !R.summary) return '';
+  const S = R.summary, ab = R.ablation, by = R.by_weather || {};
+  const weekLabel = w => rangeLabel(isoTs(w.start), isoTs(w.end) - 1);
+  const rows = R.weeks.map(w => w.skipped
+    ? `<tr><td>${weekLabel(w)}</td><td colspan="5">${esc(w.skipped)}</td></tr>`
+    : `<tr><td>${weekLabel(w)}</td><td>${nf(w.n_test)}</td><td><b>${nf(w.model_mae_min, 2)}</b></td><td>${nf(w.baseline_hour_of_day_mae_min, 2)}</td><td>${nf(w.baseline_median_mae_min, 2)}</td><td>${w.model_without_weather_mae_min != null ? nf(w.model_without_weather_mae_min, 2) : '–'}</td></tr>`).join('');
+  const wx = ['wet', 'dry', 'unknown'].filter(k => by[k]);
+  const wxName = { wet: 'Rain or thunderstorm', dry: 'Dry', unknown: 'No METAR' };
+  const gain = ab ? ab.weather_gain_min : null;
+  const gainText = gain == null ? '' : Math.abs(gain) < 0.02
+    ? `Taking the weather inputs away changes the error by ${nf(Math.abs(gain), 3)} min, so far the traffic inputs already carry most of what the weather does.`
+    : gain > 0 ? `Without the weather inputs the error rises by ${nf(gain, 2)} min.` : `Without the weather inputs the error is ${nf(-gain, 2)} min lower, so weather does not help yet.`;
+  return `<div class="grid g2" style="margin-top:14px">
+    <section class="card"><h2>Week by week</h2><p class="sub">For each week the model is trained only on the arrivals before it, then tested on that week. Mean absolute error in minutes. The model beats the best baseline in ${nf(S.weeks_model_beats_best_baseline)} of ${nf(S.weeks_scored)} weeks, ${nf(S.improvement_vs_best_baseline_pct)}% lower error over all ${nf(S.n_test)} test arrivals.</p>
+      <div class="tbl"><table><thead><tr><th>Test week</th><th>Arrivals</th><th>Model</th><th>Hour median</th><th>Median</th><th>No weather</th></tr></thead><tbody>${rows}
+      <tr><td><b>All weeks</b></td><td>${nf(S.n_test)}</td><td><b>${nf(S.model_mae_min, 2)}</b></td><td>${nf(S.baseline_hour_of_day_mae_min, 2)}</td><td>${nf(S.baseline_median_mae_min, 2)}</td><td>${ab ? nf(ab.model_without_weather_mae_min, 2) : '–'}</td></tr></tbody></table></div>
+      ${S.hold_roc_auc != null ? `<p class="note" style="margin-top:8px">Will it hold? ROC AUC ${nf(S.hold_roc_auc, 2)} over the same weeks (${nf(S.test_holds)} holding arrivals).</p>` : ''}</section>
+    ${wx.length ? `<section class="card"><h2>Does weather matter?</h2><p class="sub">The same weeks, split by the latest METAR when the flight crossed 100 NM. ${gainText}</p>
+      <div class="tbl"><table><thead><tr><th>Weather</th><th>Arrivals</th><th>Average extra min</th><th>Model</th><th>No weather</th><th>Hour median</th></tr></thead><tbody>
+      ${wx.map(k => `<tr><td>${wxName[k]}</td><td>${nf(by[k].n)}</td><td>${nf(by[k].mean_actual_min, 1)}</td><td><b>${nf(by[k].model_mae_min, 2)}</b></td><td>${nf(by[k].model_without_weather_mae_min, 2)}</td><td>${nf(by[k].baseline_hour_of_day_mae_min, 2)}</td></tr>`).join('')}</tbody></table></div>
+      <p class="note" style="margin-top:8px">“Thunderstorm” includes a report of towering cumulus or cumulonimbus cloud near the airport.</p></section>` : ''}
+  </div>`;
 }
 
 function scatter(rows) {

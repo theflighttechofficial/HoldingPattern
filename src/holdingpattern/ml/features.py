@@ -23,6 +23,7 @@ FEATURES = [
     "sector_idx", "wake_heavy", "runway_idx",
     "wind_kt", "gust_kt", "vis_m", "ceiling_ft", "has_ts", "has_rain", "has_obscuration", "crosswind_kt",
 ]
+WEATHER_FEATURES = ["wind_kt", "gust_kt", "vis_m", "ceiling_ft", "has_ts", "has_rain", "has_obscuration", "crosswind_kt"]
 CATEGORICAL = ["sector_idx", "runway_idx"]
 SECTOR_INDEX = {s: i for i, s in enumerate(SECTORS)}
 
@@ -42,7 +43,7 @@ def time_features(ts: float, tz: str) -> dict:
     local = pd.Timestamp(ts, unit="s", tz="UTC").tz_convert(ZoneInfo(tz))
     hour = local.hour + local.minute / 60.0
     return {"hour_sin": math.sin(2 * math.pi * hour / 24), "hour_cos": math.cos(2 * math.pi * hour / 24),
-            "dow": float(local.dayofweek)}
+            "dow": float(local.weekday())}
 
 
 def weather_features(metar_row: dict | None, runway_hdg: float | None) -> dict:
@@ -52,7 +53,7 @@ def weather_features(metar_row: dict | None, runway_hdg: float | None) -> dict:
     out = {}
     for k in keys:
         v = metar_row.get(k)
-        out[k] = np.nan if v is None or (isinstance(v, float) and math.isnan(v)) else float(v)
+        out[k] = np.nan if v is None or pd.isna(v) else float(v)
     _, cross = wind_components(metar_row.get("wind_dir"), metar_row.get("wind_kt"), runway_hdg)
     out["crosswind_kt"] = np.nan if cross is None else cross
     return out
@@ -67,6 +68,30 @@ def _active(t: np.ndarray, starts: np.ndarray, ends: np.ndarray) -> np.ndarray:
 def _count_in_window(t: np.ndarray, times: np.ndarray, window: float) -> np.ndarray:
     times = np.sort(times[~np.isnan(times)])
     return np.searchsorted(times, t, "left") - np.searchsorted(times, t - window, "left")
+
+
+METAR_MAX_AGE_S = 3 * 3600.0  # a METAR older than this at prediction time counts as missing
+
+
+class MetarAt:
+    """The METAR in force at a time: the latest report at or before it, no older than METAR_MAX_AGE_S.
+
+    Training, ``hp replay``, ``hp serve`` and the live processor all use this one rule, so the
+    model sees weather the same way in every mode.
+    """
+
+    def __init__(self, metar: pd.DataFrame | None, max_age_s: float = METAR_MAX_AGE_S):
+        m = metar.sort_values("ts").reset_index(drop=True) if metar is not None and not metar.empty else None
+        self.ts = np.empty(0) if m is None else m["ts"].to_numpy(float)
+        self.rows = [] if m is None else m.to_dict("records")
+        self.max_age_s = max_age_s
+
+    def __len__(self) -> int:
+        return len(self.rows)
+
+    def __call__(self, ts: float) -> dict | None:
+        p = int(np.searchsorted(self.ts, ts, "right")) - 1
+        return self.rows[p] if p >= 0 and ts - self.ts[p] <= self.max_age_s else None
 
 
 RECENT_WINDOW_S = 2700.0  # "how delayed were the arrivals that just landed": last 45 minutes
@@ -116,16 +141,8 @@ def build_training_frame(flights: pd.DataFrame, events: pd.DataFrame, metar: pd.
     active_rw = [landings["landing_runway"].iloc[p] if p >= 0 else None for p in pos]
     feats["runway_idx"] = [float(rw_idx[r]) if r in rw_idx else np.nan for r in active_rw]
 
-    wx_rows = []
-    if metar is not None and not metar.empty:
-        m = metar.sort_values("ts")
-        mt = m["ts"].to_numpy(float)
-        idx = np.searchsorted(mt, t, "right") - 1
-        for k, (p, rw) in enumerate(zip(idx, active_rw)):
-            row = m.iloc[p].to_dict() if p >= 0 and t[k] - mt[p] <= 3 * 3600 else None
-            wx_rows.append(weather_features(row, runway_heading(cfg, rw)))
-    else:
-        wx_rows = [weather_features(None, None) for _ in range(len(arr))]
+    metar_at = MetarAt(metar)
+    wx_rows = [weather_features(metar_at(tk), runway_heading(cfg, rw)) for tk, rw in zip(t, active_rw)]
     feats = pd.concat([feats, pd.DataFrame(wx_rows, index=arr.index)], axis=1)
 
     out = pd.concat([arr[["flight_id", "callsign", "airline", "asma100_entry_ts", "landing_ts", "landing_runway"]], feats], axis=1)

@@ -104,8 +104,12 @@ def cmd_train(args, cfg) -> int:
     # the model's target depends on the unimpeded references, so they ship together
     refresh_asma(store, cfg, out / "asma_reference.json")
     metrics = train(store, cfg, out)
-    print(json.dumps({k: metrics[k] for k in ("n_train", "n_test", "baseline_median", "baseline_hour_of_day", "model",
-                                              "mae_improvement_vs_best_baseline_pct")}, indent=2))
+    shown = ("n_train", "n_test", "weather_features", "metar_coverage", "baseline_median", "baseline_hour_of_day",
+             "model", "mae_improvement_vs_best_baseline_pct")
+    rolling = metrics.get("rolling", {})
+    print(json.dumps({k: metrics[k] for k in shown} | {
+        "rolling_summary": rolling.get("summary"), "rolling_weeks": rolling.get("weeks"),
+        "ablation": rolling.get("ablation"), "by_weather": rolling.get("by_weather")}, indent=2))
     return 0
 
 
@@ -164,24 +168,31 @@ def cmd_serve(args, cfg) -> int:
     live = args.live or str(w.get("live", "replay"))
     if live not in LIVE_CHOICES:
         raise SystemExit(f"unknown live source {live!r}; choose one of {', '.join(LIVE_CHOICES)}")
+    from .enrich.metar import LiveMetarFeed
+    from .ml.features import MetarAt
+
     data = HistoryData(cfg, raw_dir=args.raw, cache_dir=args.cache)
+    m = cfg["metar"]
+    # the model's weather inputs: recorded METARs for replays, aviationweather.gov for live feeds
+    live_metar = LiveMetarFeed(m["station"], m["awc_url"], float(m["poll_seconds"]))
     hub = None
     if live == "replay":
         days = _dates(args.replay_days) if args.replay_days else [dt.date.fromisoformat(w.get("demo_day"))]
         src = ReplaySource(cfg, args.raw or cfg["history"]["raw_dir"], days, speed=args.speed,
                            align_clock=args.speed == 1.0)
-        hub = LiveHub(cfg, src, airports=load_airports("data/ref"))
+        hub = LiveHub(cfg, src, airports=load_airports("data/ref"), metar_provider=MetarAt(data.frames()[2]))
     elif live == "kafka":
         from .bus.kafka import KafkaBus
         from .web.hub import BusSource
 
         k = cfg["kafka"]
         bus = KafkaBus(k["bootstrap"], group_id=f"{k['group_id']}-web", topics=[k["positions_topic"]])
-        hub = LiveHub(cfg, BusSource(bus, cfg), airports=load_airports("data/ref"))
+        hub = LiveHub(cfg, BusSource(bus, cfg), airports=load_airports("data/ref"), metar_provider=live_metar)
     elif live in ("adsblol", "airplaneslive", "readsb"):
         from .sources.live import make_poller
 
-        hub = LiveHub(cfg, PollerSource(make_poller(live, cfg), cfg), airports=load_airports("data/ref"))
+        hub = LiveHub(cfg, PollerSource(make_poller(live, cfg), cfg), airports=load_airports("data/ref"),
+                      metar_provider=live_metar)
     app = create_app(cfg, data, hub, cors_origins=args.cors)
     port = args.port or int(os.environ.get("PORT") or w.get("port", 8000))
     uvicorn.run(app, host=args.host or w.get("host", "0.0.0.0"), port=port, log_level="info", proxy_headers=True,

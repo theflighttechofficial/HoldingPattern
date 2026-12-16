@@ -119,8 +119,48 @@ def fetch_iem(station: str, start: dt.date, end: dt.date, base_url: str, timeout
     resp.raise_for_status()
     raw = pd.read_csv(io.StringIO(resp.text))
     raw = raw[raw["metar"].notna() & (raw["metar"] != "M")]
-    ts = pd.to_datetime(raw["valid"], utc=True).astype("int64") / 1e9
+    # epoch seconds independent of the datetime64 resolution (pandas 3 parses to us, not ns)
+    ts = (pd.to_datetime(raw["valid"], utc=True) - pd.Timestamp(0, tz="UTC")).dt.total_seconds()
     return metar_frame(list(zip(ts, raw["station"], raw["metar"])))
+
+
+class LiveMetarFeed:
+    """The newest METAR from aviationweather.gov, refreshed in a background thread.
+
+    Called with a position time, like ``ml.features.MetarAt``; returns None while nothing has
+    been fetched or when the newest report is older than ``max_age_s`` (weather is optional).
+    """
+
+    def __init__(self, station: str, url_template: str, refresh_s: float = 600.0, max_age_s: float = 3 * 3600.0):
+        self.station, self.url_template = station, url_template
+        self.refresh_s, self.max_age_s = refresh_s, max_age_s
+        self.row: dict | None = None
+        self._thread = None
+
+    def _run(self) -> None:
+        import logging
+        import time
+
+        log = logging.getLogger(__name__)
+        while True:
+            try:
+                df = fetch_awc(self.station, 3, self.url_template)
+                if not df.empty:
+                    self.row = df.iloc[-1].to_dict()
+            except Exception as exc:  # noqa: BLE001 - keep predicting without weather
+                log.warning("METAR fetch failed: %s", exc)
+            time.sleep(self.refresh_s)
+
+    def __call__(self, ts: float | None = None) -> dict | None:
+        if self._thread is None:
+            import threading
+
+            self._thread = threading.Thread(target=self._run, name="metar-feed", daemon=True)
+            self._thread.start()
+        row = self.row
+        if row is None or (ts is not None and ts - float(row["ts"]) > self.max_age_s):
+            return None
+        return row
 
 
 def wind_components(wind_dir: float | None, wind_kt: float | None, runway_heading: float | None):

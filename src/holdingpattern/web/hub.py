@@ -240,7 +240,8 @@ class BusSource:
 # ---------------------------------------------------------------------------- hub
 class LiveHub:
     def __init__(self, cfg: Config, source, model_dir: str | Path | None = None, snapshot_s: float | None = None,
-                 trail_s: float | None = None, max_nm: float | None = None, airports: pd.DataFrame | None = None):
+                 trail_s: float | None = None, max_nm: float | None = None, airports: pd.DataFrame | None = None,
+                 metar_provider=None):
         w = cfg.get("web", {}) if hasattr(cfg, "get") else {}
         self.cfg = cfg
         self.ap = cfg.airport_obj
@@ -250,6 +251,8 @@ class LiveHub:
         self.trail_s = float(trail_s or w.get("trail_s", 300))
         self.max_nm = float(max_nm or w.get("max_dist_nm", 130))
         self.airports = airports
+        # callable(ts) -> METAR row or None, for the model's weather inputs (see ml.features.MetarAt)
+        self.metar_provider = metar_provider
         self.runways = [(str(r["ident"]), float(r["heading_true"])) for r in cfg["airport"]["runways"]]
         self.lock = threading.RLock()
         self._stop = threading.Event()
@@ -276,7 +279,7 @@ class LiveHub:
         refs = md / "asma_reference.json" if (md / "asma_reference.json").exists() else self.model_dir / "asma_reference.json"
         self.proc = StreamProcessor(self.cfg, self.store, bus=self.bus, predictor=predictor,
                                     asma_refs=load_refs(refs),
-                                    airports=self.airports, metar_provider=None, store_positions=False)
+                                    airports=self.airports, metar_provider=self.metar_provider, store_positions=False)
         self.model_version = predictor.version if predictor else None
         self.ac: dict[str, dict] = {}
         self.trails: dict[str, deque] = defaultdict(deque)

@@ -157,7 +157,7 @@ class StreamProcessor:
         brg = float(bearing_deg(self.ap.lat, self.ap.lon, p["lat"], p["lon"]))
         feats = live_features(self.snapshot(float(p["ts"])), float(p["ts"]), sector(brg),
                               wake_class(p.get("typecode"), p.get("category")),
-                              self.metar_provider() if self.metar_provider else None, self.cfg)
+                              self.metar_provider(float(p["ts"])) if self.metar_provider else None, self.cfg)
         pred = self.predictor.predict(feats)
         first_ts = self.buffers[icao][0]["ts"]
         row = {

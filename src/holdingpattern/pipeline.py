@@ -9,6 +9,7 @@ from pathlib import Path
 import pandas as pd
 
 from .config import Config
+from .ml.features import METAR_MAX_AGE_S, MetarAt
 from .ml.predict import Predictor
 from .processing.analyze import load_airports
 from .processing.kpi import load_refs
@@ -18,14 +19,18 @@ log = logging.getLogger(__name__)
 
 
 class LatestMetar:
-    """Cached lookup of the newest METAR in the store (refreshed every few minutes)."""
+    """Cached lookup of the newest METAR in the store (refreshed every few minutes).
+
+    Called with the position time; a report older than METAR_MAX_AGE_S counts as missing,
+    as in training.
+    """
 
     def __init__(self, store, station: str, refresh_s: float = 300.0):
         self.store, self.station, self.refresh_s = store, station, refresh_s
         self._row: dict | None = None
         self._at = -1e18
 
-    def __call__(self) -> dict | None:
+    def __call__(self, ts: float | None = None) -> dict | None:
         if time.monotonic() - self._at > self.refresh_s:
             self._at = time.monotonic()
             try:
@@ -33,17 +38,19 @@ class LatestMetar:
                 self._row = None if df.empty else df.iloc[0].to_dict()
             except Exception as exc:  # noqa: BLE001 - weather is optional
                 log.debug("metar lookup failed: %s", exc)
+        if self._row is not None and ts is not None and ts - float(self._row["ts"]) > METAR_MAX_AGE_S:
+            return None
         return self._row
 
 
-def build_processor(cfg: Config, store, bus=None, store_positions: bool = True) -> StreamProcessor:
+def build_processor(cfg: Config, store, bus=None, store_positions: bool = True, metar_provider=None) -> StreamProcessor:
     model_dir = Path(cfg["model"]["dir"])
     predictor = Predictor.maybe_load(model_dir)
     if predictor:
         log.info("loaded model %s", predictor.version)
     return StreamProcessor(
         cfg, store, bus=bus, predictor=predictor, asma_refs=load_refs(model_dir / "asma_reference.json"),
-        airports=load_airports("data/ref"), metar_provider=LatestMetar(store, cfg["metar"]["station"]),
+        airports=load_airports("data/ref"), metar_provider=metar_provider or LatestMetar(store, cfg["metar"]["station"]),
         store_positions=store_positions,
     )
 
@@ -135,7 +142,12 @@ def replay_days(cfg: Config, raw_dir: str | Path, days, store, batch_s: float = 
     from .sources.history import iter_day_frames
 
     ap = cfg.airport_obj
-    proc = build_processor(cfg, store)
+    # recorded days get the METAR in force at each position's time, not the newest one in the store
+    try:
+        metar = store.read("metar")
+    except Exception:  # noqa: BLE001 - weather is optional
+        metar = None
+    proc = build_processor(cfg, store, metar_provider=MetarAt(metar))
     for day in days:
         frames = []
         for fr in iter_day_frames(Path(raw_dir) / f"{day:%Y-%m-%d}"):
