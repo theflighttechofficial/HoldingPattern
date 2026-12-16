@@ -25,6 +25,7 @@ import pandas as pd
 from ..bus.memory import MemoryBus
 from ..config import Config
 from ..geo import KM_PER_NM, angle_diff, bearing_deg, haversine_km
+from ..ml.turnaround import TURN_MAX_S
 from ..processing.analyze import airline_of
 from ..processing.stream import StreamProcessor
 from .replays import _day_positions, filter_positions
@@ -385,7 +386,15 @@ class LiveHub:
                 st = self.ac.get(icao, {})
                 pred = {"fid": fid, "i": icao, "c": m.get("callsign"), "a": airline_of(m.get("callsign")),
                         "t": st.get("t"), "ts": float(m["ts"]), "s": float(m["ts"]), "pred": _num(m.get("pred_asma_add_min"), 1),
-                        "prob": _num(m.get("pred_hold_prob"), 2), "actual": None, "land": None}
+                        "prob": _num(m.get("pred_hold_prob"), 2), "actual": None, "land": None,
+                        # 80% range, expected holding minutes, fuel and CO2, top reasons (plain words)
+                        "lo": _num(m.get("pred_p10_min"), 1), "hi": _num(m.get("pred_p90_min"), 1),
+                        "hm": _num(m.get("pred_hold_min"), 1), "fuel": _num(m.get("pred_fuel_kg"), 0),
+                        "co2": _num(m.get("pred_co2_kg"), 0), "why": [r["text"] for r in m.get("reasons") or []],
+                        # next take-off from here: forecast time, chance within 6 h, minutes on the ground;
+                        # "dep_act" is filled in when it takes off
+                        "dep": _num(m.get("pred_next_takeoff_ts")), "dp": _num(m.get("pred_depart_prob"), 2),
+                        "tm": _num(m.get("pred_turn_min"), 0), "dep_act": None}
                 self.preds[fid] = pred
                 self.pred_by_icao[icao] = fid
                 self._emit({"kind": "prediction", **pred})
@@ -396,6 +405,14 @@ class LiveHub:
                     pred["actual"] = _num(m["asma100_add_s"] / 60.0, 1)
                     pred["land"] = _num(m.get("landing_ts"))
                     self._emit({"kind": "prediction_update", **pred})
+                elif m.get("kind") == "departure" and m.get("takeoff_ts") is not None:
+                    # the same airframe's next take-off after a forecast landing: score the turnaround
+                    pred = self.preds.get(self.pred_by_icao.get(icao))
+                    off = float(m["takeoff_ts"])
+                    if (pred and pred.get("land") and pred.get("dep_act") is None
+                            and 0 < off - pred["land"] <= TURN_MAX_S):
+                        pred["dep_act"] = _num(off)
+                        self._emit({"kind": "prediction_update", **pred})
             elif kind == "airport_state":
                 self.state = {k: _num(v, 2) if isinstance(v, (int, float, np.floating)) else v for k, v in m.items()
                               if k != "type"}

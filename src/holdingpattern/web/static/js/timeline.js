@@ -201,13 +201,16 @@ export class Timeline {
     }
     for (const l of this.landings) { if (l[0] > T) break; items.push({ kind: 'landing', s: l[0], rw: l[1], c: l[2] }); }
     for (const l of this.takeoffs) { if (l[0] > T) break; items.push({ kind: 'takeoff', s: l[0], rw: l[1], c: l[2] }); }
-    for (const p of this.preds) { if (p.ts > T) break; items.push({ kind: 'prediction', s: p.ts, c: p.c, pred: p.pred, prob: p.prob }); }
+    for (const p of this.preds) { if (p.ts > T) break; items.push({ kind: 'prediction', s: p.ts, c: p.c, pred: p.pred, prob: p.prob, lo: p.lo, hi: p.hi }); }
     items.sort((a, b) => b.s - a.s);
     return items.slice(0, n);
   }
 
   predsAt(T) {
-    return this.preds.filter(p => p.ts <= T).map(p => ({ ...p, actual: p.land != null && p.land <= T ? p.actual : null }))
+    // what is known at T: the landing (and its actual extra time) once it happened, the next take-off once it happened
+    return this.preds.filter(p => p.ts <= T).map(p => ({ ...p, actual: p.land != null && p.land <= T ? p.actual : null,
+      land: p.land != null && p.land <= T ? p.land : null, dep_act: p.dep_act != null && p.dep_act <= T ? p.dep_act : null,
+      div: p.div && this.events.some(e => e.type === 'suspected_diversion' && e.c === p.c && e.s <= T) ? p.div : null }))
       .sort((a, b) => b.ts - a.ts);
   }
 

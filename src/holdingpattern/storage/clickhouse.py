@@ -58,6 +58,11 @@ class ClickHouseStore:
     def init(self) -> None:
         for stmt in ddl(self.db):
             self.client.command(stmt)
+        # tables made by an older version get the columns added since
+        for table, (schema, _pk) in TABLES.items():
+            for c, t in schema:
+                if c not in NOT_NULL:
+                    self.client.command(f"ALTER TABLE {self.db}.{table} ADD COLUMN IF NOT EXISTS `{c}` Nullable({CH_TYPES[t]})")
 
     def write(self, table: str, df: pd.DataFrame | None) -> int:
         if df is None or df.empty:

@@ -8,8 +8,14 @@
 // airports (the India explorer), each position is attributed to the nearest airport, so holds, landings and
 // arrivals are tracked for every airport the snapshots cover. snapshot() condenses what was seen into the
 // static store format (store.js), which is how live sessions refresh the static data.
+//
+// With a forecaster (predict.js, the exported model), the engine also forecasts every arrival to the home airport
+// the moment it crosses 100 NM inbound, as the server's stream processor does, and scores the forecast once the
+// aircraft lands (additional ASMA time, with the same unimpeded references as the Python pipeline). The forecast
+// also says when the aircraft will take off from the home airport again (turnaround), scored at that take-off.
 
 import { PH, distNm, bearing } from './timeline.js';
+import { liveFeatures, unimpededFor } from './predict.js';
 
 const TRAIL_KEEP_S = 1500;      // per-aircraft history kept for detection and trails
 const HOLD_WINDOW_S = 720;      // 12 minutes
@@ -22,6 +28,12 @@ const MAX_GAP_S = 30;           // a gap longer than this breaks heading continu
 const ARR_RANGE_NM = 100;
 const R_KM = 6371.0088;
 const SECTORS = ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW'];
+const TURN_MAX_S = 6 * 3600;   // a take-off more than 6 h after landing is not paired (ml/turnaround.py)
+const RING_NM = 100;            // forecasts are made when an arrival crosses this ring (config prediction.ring_nm)
+const INBOUND_KEEP_S = 7200;    // an inbound arrival not seen landing is dropped after 2 hours (stream.py)
+const WARMUP_S = 3600;          // inputs that count the last hour are incomplete before a session is an hour old
+// processing/analyze.py sector(): 45° sectors centred on north
+const pySector = brg => SECTORS[Math.floor((((brg + 22.5) % 360) + 360) % 360 / 45)];
 
 function km(a, b) {
   const r = Math.PI / 180;
@@ -78,7 +90,17 @@ export class LiveEngine {
     this.seq = 0;
     this.started = null;
     this.source = null;
+    this.home = main;     // the airport the forecast model was trained for
+    this.fc = null;       // Forecaster (predict.js)
+    this.inbound = new Map();   // icao -> time it crossed 100 NM inbound
+    this.recentAdd = [];        // [landing ts, additional ASMA minutes] of forecast arrivals that landed
+    this.preds = new Map();     // fid -> forecast
+    this.landedFc = new Map();  // icao -> fid of its forecast landing at home, until it takes off again (turnaround)
+    this.seeded = false;
   }
+
+  /** Forecast arrivals to the home airport. metarAt(ts) returns the decoded METAR in force at ts, or null. */
+  setForecaster(fc, metarAt) { this.fc = fc; this.metarAt = metarAt || (() => null); }
 
   setFocus(icao) { if (this.byIcao.has(icao)) { this.focus = icao; this.apt = this.byIcao.get(icao); } }
 
@@ -118,7 +140,8 @@ export class LiveEngine {
       const { apt, dKm } = this.nearest(lat, lon);
       const height = alt == null ? null : alt - (apt.elevation_ft || 0);
       const ground = !!g || (gs != null && gs < 50 && (height == null || height < 300) && dKm < 8);
-      const p = { ts, lat, lon, alt, gs, trk, vr, ground, dist: dKm / 1.852, h: height, ap: apt.icao };
+      const dh = this.multi ? km({ lat, lon }, this.home) / 1.852 : dKm / 1.852;
+      const p = { ts, lat, lon, alt, gs, trk, vr, ground, dist: dKm / 1.852, h: height, ap: apt.icao, dh };
       st.c = c || st.c; st.t = t || st.t;
       const prev = st.last;
       if (prev && dKm < 8 && ts - prev.ts < 180) {
@@ -126,13 +149,16 @@ export class LiveEngine {
           st.departedAt = ts; st.app = null; st.depApt = apt.icao;
           const item = { kind: 'takeoff', c: st.c, i, t: st.t, s: ts, rw: this.runwayFor(apt, trk ?? prev.trk), apt: apt.icao };
           this.takeoffs.push([ts, item.rw, st.c, apt.icao]); this.emit(feed, item);
+          if (apt.icao === this.home.icao) this.scoreTakeoff(i, ts, feed);
         } else if (!prev.ground && ground && dKm < 6) {
           st.departedAt = null; st.app = null;
           const item = { kind: 'landing', c: st.c, i, t: st.t, s: ts, rw: this.runwayFor(apt, prev.trk ?? trk), apt: apt.icao };
           this.landings.push([ts, item.rw, st.c, apt.icao]); this.emit(feed, item);
           this.keepRoute(st, apt, item.rw, ts);
+          if (apt.icao === this.home.icao) this.scoreLanding(st, ts, item.rw, feed);
         }
       }
+      if (prev && prev.dh > RING_NM && p.dh <= RING_NM && !ground) this.onRingEntry(st, p, feed);
       st.pts.push(p); st.last = p;
       while (st.pts.length && st.pts[0].ts < ts - TRAIL_KEEP_S) st.pts.shift();
       this.detectHold(st, feed);
@@ -151,12 +177,105 @@ export class LiveEngine {
         if (this.closedHolds.length > 300) this.closedHolds.shift();
       }
     }
+    if (!this.seeded) this.seedInbound(now);
+    for (const [i, t] of this.inbound) if (now - t > INBOUND_KEEP_S) this.inbound.delete(i);
+    this.recentAdd = this.recentAdd.filter(r => r[0] > now - 3600);
     // forget aircraft not seen for 15 minutes
     for (const [i, st] of this.ac) if (now - st.last.ts > 900) this.ac.delete(i);
     this.landings = this.landings.filter(l => l[0] > now - 3600);
     this.takeoffs = this.takeoffs.filter(l => l[0] > now - 3600);
     this.seq += 1;
     return { tick: this.tick(now), feed };
+  }
+
+  // ------------------------------------------------------------------ forecasts (processing/stream.py)
+
+  /** At the first snapshot, arrivals already inside 100 NM count as inbound (their crossing was not seen). */
+  seedInbound(now) {
+    this.seeded = true;
+    for (const st of this.ac.values()) {
+      const p = st.last;
+      if (p && !p.ground && p.dh <= RING_NM && this.phase(st, now) === PH.ARR) this.inbound.set(st.i, p.ts);
+    }
+  }
+
+  /** Inputs counted at ts, leaving out the arrival being forecast (training leaves the flight itself out). */
+  homeState(ts, exclude) {
+    let air100 = 0, air40 = 0, holding = 0;
+    for (const st of this.ac.values()) {
+      const p = st.last;
+      if (st.i === exclude || ts - p.ts > 60 || p.ground) continue;
+      if (p.dh <= 100) air100 += 1;
+      if (p.dh <= 40) air40 += 1;
+      if (st.hold && !st.hold.closed && ts - st.hold.end <= HOLD_ACTIVE_S && st.hold.apt === this.home.icao) holding += 1;
+    }
+    const home = this.home.icao;
+    const lands = this.landings.filter(l => l[3] === home && l[0] > ts - 3600 && l[0] <= ts);
+    const recent = this.recentAdd.filter(r => r[0] > ts - (this.fc?.m.recent_window_s || 2700) && r[0] <= ts).map(r => r[1]).sort((a, b) => a - b);
+    const mid = recent.length >> 1;
+    const lastLanding = this.landings.filter(l => l[3] === home).pop();
+    return {
+      airborne_100nm: air100, airborne_40nm: air40, holding_now: holding,
+      inbound_100nm: [...this.inbound].filter(([i, t]) => i !== exclude && ts - t <= INBOUND_KEEP_S).length,
+      arrivals_60m: lands.length,
+      departures_60m: this.takeoffs.filter(l => l[3] === home && l[0] > ts - 3600 && l[0] <= ts).length,
+      recent_add_min: recent.length ? (recent.length % 2 ? recent[mid] : (recent[mid - 1] + recent[mid]) / 2) : null,
+      arr_runway: lastLanding ? lastLanding[1] : null,
+    };
+  }
+
+  onRingEntry(st, p, feed) {
+    const descending = (p.vr != null && p.vr <= -300) || (p.alt != null && p.alt <= 24000);
+    if (!descending || !st.c || st.c.length < 4) return;
+    this.inbound.set(st.i, p.ts);
+    const sector = pySector(bearing(this.home.lat, this.home.lon, p.lat, p.lon));
+    const wake = this.fc ? this.fc.wake(st.t) : 'M';
+    st.entry = { ts: p.ts, sector, wake, fid: `${st.i}-${Math.round(p.ts)}` };
+    if (!this.fc) return;
+    const snap = this.homeState(p.ts, st.i);
+    const feats = liveFeatures(this.fc.m, snap, p.ts, sector, wake, this.metarAt(p.ts));
+    const f = this.fc.predict(feats, st.t);
+    // next take-off from home: expected landing (unimpeded time for the runway in use + forecast) + turnaround
+    const unimp = unimpededFor(this.fc.m.asma_ref, sector, snap.arr_runway, wake);
+    const turn = this.fc.turnaround(f.p50, p.ts, unimp, st.c, st.t, wake === 'H' ? 1 : 0);
+    const r = (v, d) => (v == null || Number.isNaN(v) ? null : Math.round(v * 10 ** d) / 10 ** d);
+    const item = { kind: 'prediction', fid: st.entry.fid, i: st.i, c: st.c, a: null, t: st.t, ts: p.ts, s: p.ts,
+      pred: r(f.p50, 1), prob: r(f.hold_prob, 2), lo: r(f.p10, 1), hi: r(f.p90, 1), hm: r(f.exp_hold_min, 1),
+      fuel: r(f.exp_fuel_kg, 0), co2: r(f.exp_co2_kg, 0), why: f.reasons.map(x => x.text), actual: null, land: null,
+      warm: p.ts - this.started < WARMUP_S, wx: feats.wind_kt != null && !Number.isNaN(feats.wind_kt),
+      dep: turn ? r(turn.next_takeoff_ts, 0) : null, dp: turn ? r(turn.depart_prob, 2) : null,
+      tm: turn ? r(turn.turn_min, 0) : null, dep_act: null };
+    this.preds.set(item.fid, item);
+    this.emit(feed, item);
+  }
+
+  /** Additional ASMA time of a forecast arrival that just landed at home; feeds "recent delays" and the score. */
+  scoreLanding(st, ts, runway, feed) {
+    this.inbound.delete(st.i);
+    const e = st.entry;
+    st.entry = null;
+    if (!e) return;
+    const unimp = unimpededFor(this.fc?.m.asma_ref, e.sector, runway, e.wake);
+    if (unimp == null) return;
+    const add = (ts - e.ts - unimp) / 60;
+    this.recentAdd.push([ts, add]);
+    const pred = this.preds.get(e.fid);
+    if (pred) {
+      pred.actual = Math.round(add * 10) / 10; pred.land = ts;
+      this.landedFc.set(st.i, e.fid);
+      this.emit(feed, { ...pred, kind: 'prediction_update' });
+    }
+  }
+
+  /** The same airframe takes off from home after a forecast landing: the actual next take-off (turnaround). */
+  scoreTakeoff(icao, ts, feed) {
+    const fid = this.landedFc.get(icao);
+    if (!fid) return;
+    this.landedFc.delete(icao);
+    const pred = this.preds.get(fid);
+    if (!pred || !pred.land || ts <= pred.land || ts - pred.land > TURN_MAX_S) return;
+    pred.dep_act = ts;
+    this.emit(feed, { ...pred, kind: 'prediction_update' });
   }
 
   keepRoute(st, apt, rw, ts) {

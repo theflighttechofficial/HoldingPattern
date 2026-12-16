@@ -157,11 +157,17 @@ class HistoryData:
                          "hold_min": round(float(holds["duration_s"].sum()) / 60, 1) if len(holds) else 0.0,
                          "go_arounds": int((ev["type"] == "go_around").sum()) if not ev.empty else 0,
                          "diversions": int((ev["type"] == "suspected_diversion").sum()) if not ev.empty else 0})
+        judge = None
+        j = self.web.get("judge")
+        if j and any(f["id"] == j.get("replay") for f in featured):
+            start, jump = local_window(self.cfg, j["start"], j["jump_at"])
+            judge = {"replay": j["replay"], "start": start, "jump_at": jump, "speed": float(j.get("speed", 30)),
+                     "focus": j.get("focus"), "weather": j.get("weather", "")}
         metrics = self._metrics()
         return jsonable({
             "airport": {"icao": ap.icao, "iata": ap.iata, "name": ap.name, "lat": ap.lat, "lon": ap.lon,
                         "elevation_ft": ap.elevation_ft, "timezone": self.cfg["airport"]["timezone"]},
-            "runways": pairs, "rings_nm": [40, 100], "featured": featured, "days": days,
+            "runways": pairs, "rings_nm": [40, 100], "featured": featured, "days": days, "judge": judge,
             "summary_period": self.summary_period(), "attribution": ATTRIBUTION,
             "repo_url": self.web.get("repo_url") or None,
             "model": None if not metrics else {"version": metrics.get("trained_at"),
@@ -186,9 +192,23 @@ class HistoryData:
                     "map_data"]
             out = {k: ctx[k] for k in keep}
             out["start"], out["end"] = start, end
+            out["turnaround"] = self._turnaround(start, end)
             return jsonable(out)
 
         return self._cached("summary", build)
+
+    def _turnaround(self, start: str, end: str) -> dict | None:
+        """Turnaround at the airport for landings in the summary period: pairing rate and minutes on the
+        ground per airline and aircraft type (ml/turnaround.py)."""
+        from ..ml.turnaround import pair_turnarounds, pairing_summary
+
+        flights, _, _ = self.frames()
+        if flights.empty:
+            return None
+        pairs = pair_turnarounds(flights)
+        day = pairs["landing_ts"].map(lambda t: f"{self.local_day(t):%Y-%m-%d}")
+        pairs = pairs[(day >= start) & (day <= end)]
+        return pairing_summary(pairs) if len(pairs) else None
 
     def model(self) -> dict:
         def build():

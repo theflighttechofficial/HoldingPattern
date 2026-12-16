@@ -29,12 +29,15 @@ How the pieces fit:
 | `site/` | The prebuilt static site (HTML, CSS, JavaScript and the JSON data for insights, model and replays) |
 | `scripts/vercel-build.mjs` | Vercel's build step: checks `site/`, copies it to `dist/` and switches on the Connect button |
 | `api/live.js` | Vercel Function behind Connect: fetches one snapshot of aircraft from adsb.lol (airplanes.live as a fallback) and returns it compactly. No query: 130 NM around Chennai. `?lat=&lon=&r=`: around the focused airport (cached 4 s). `?tile=0..14`: one 250 NM circle of the India sweep (cached 20 s) |
+| `api/metar.js` | Vercel Function for the browser forecast: the last four hours of Chennai (VOMM) METARs from aviationweather.gov, cached 10 minutes at the CDN |
+| `site/js/predict.js`, `site/data/model-trees.json` | The trained models as plain trees (written by `hp export-model`) and the code that evaluates them in the browser: forecast, likely range, hold chance, fuel, CO2 and reasons |
 | `site/js/engine.js` | Runs in the browser while connected: flight phases, landings and take-offs with runway, holding patterns, go-arounds and emergency squawks, each attributed to the nearest Indian airport, from the snapshots it collects |
 | `site/js/store.js`, `site/data/india/snapshot.json` | The static data shown when nobody is connected; live sessions merge newer data into it (kept in the visitor's browser) |
 | `vercel.json`, `.vercelignore` | Build command, output folder, function settings and cache headers; the Python pipeline is not uploaded |
 
-Live mode shows real positions and detections. Model predictions need traffic history, so they appear in
-Replays and on the Model tab, and live in the full Python server below.
+Live mode shows real positions and detections, and forecasts every Chennai arrival in the browser as it crosses
+100 NM (the **Arrivals** tab). The traffic counts the model uses build up from the moment you connect, so forecasts
+in the first hour of a session are marked as less accurate. The full Python server below keeps that history.
 
 To change the data sources, set the environment variable `LIVE_SOURCES` in the Vercel project (for example
 `airplaneslive,adsblol`) and redeploy.
@@ -58,8 +61,10 @@ The data in `site/` comes from the Python pipeline. To rebuild it for other days
 hp backfill --date 2026-12-01..2026-12-07
 hp process-history --date 2026-12-01..2026-12-07
 hp train
-hp export-site            # rewrites site/
-git add site && git commit -m "New data" && git push
+hp export-site            # rewrites site/, including site/data/model-trees.json
+hp export-model           # also writes models/model-check.json for the CI check
+node scripts/check-model.mjs
+git add site models && git commit -m "New data" && git push
 ```
 
 ## Run it on your computer

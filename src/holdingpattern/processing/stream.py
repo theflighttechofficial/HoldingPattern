@@ -28,7 +28,7 @@ from ..ml.features import live_features
 from ..sources.history import TRACE_COLUMNS
 from .analyze import analyze_leg, results_to_frames, sector, wake_class
 from .detect import detect_holds
-from .kpi import apply_asma
+from .kpi import apply_asma, unimpeded_for
 from .tracks import is_excluded, prepare, split_legs
 
 log = logging.getLogger(__name__)
@@ -155,25 +155,40 @@ class StreamProcessor:
         if self.predictor is None:
             return
         brg = float(bearing_deg(self.ap.lat, self.ap.lon, p["lat"], p["lon"]))
-        feats = live_features(self.snapshot(float(p["ts"])), float(p["ts"]), sector(brg),
-                              wake_class(p.get("typecode"), p.get("category")),
+        snap = self.snapshot(float(p["ts"]), exclude=icao)
+        wake = wake_class(p.get("typecode"), p.get("category"))
+        feats = live_features(snap, float(p["ts"]), sector(brg), wake,
                               self.metar_provider(float(p["ts"])) if self.metar_provider else None, self.cfg)
-        pred = self.predictor.predict(feats)
+        typecode = p.get("typecode")
+        pred = self.predictor.predict(feats, typecode=typecode)
+        # when it will take off from here again: expected landing (unimpeded time + forecast) + turnaround
+        unimp = unimpeded_for(self.refs[100], sector(brg), snap.get("arr_runway"), wake) if 100 in self.refs else None
+        turn = self.predictor.predict_turnaround(pred["pred_asma_add_min"], float(p["ts"]), unimp, p.get("callsign"),
+                                                 typecode, 1.0 if wake == "H" else 0.0,
+                                                 self.cfg["airport"]["timezone"]) or {}
         first_ts = self.buffers[icao][0]["ts"]
         row = {
             "flight_id": f"{icao}-{int(first_ts)}", "icao": icao, "callsign": p.get("callsign"), "ts": p["ts"],
-            "model_version": self.predictor.version, "pred_hold_min": None,
+            "model_version": self.predictor.version, "pred_hold_min": pred["exp_hold_min"],
             "pred_hold_prob": pred["pred_hold_prob"], "pred_asma_add_min": pred["pred_asma_add_min"],
+            "pred_p10_min": pred["p10"], "pred_p90_min": pred["p90"],
+            "pred_fuel_kg": pred["exp_fuel_kg"], "pred_co2_kg": pred["exp_co2_kg"], "typecode": typecode,
+            "reasons": orjson.dumps(pred["reasons"]).decode(),
+            "pred_eta_ts": turn.get("eta_ts"), "pred_turn_min": turn.get("turn_min"),
+            "pred_depart_prob": turn.get("depart_prob"), "pred_next_takeoff_ts": turn.get("next_takeoff_ts"),
             "features": orjson.dumps(feats, option=orjson.OPT_SERIALIZE_NUMPY).decode(),
         }
         self.pending_predictions.append(row)
         self.counters["predictions"] += 1
         if self.bus is not None:
-            self.bus.publish(self.events_topic, icao, {k: v for k, v in row.items() if k != "features"} | {"type": "prediction"})
+            msg = {k: v for k, v in row.items() if k not in ("features", "reasons")}
+            self.bus.publish(self.events_topic, icao, msg | {"type": "prediction", "reasons": pred["reasons"]})
 
     # ------------------------------------------------------------------ state
-    def snapshot(self, now: float) -> dict:
-        live = [buf[-1] for buf in self.buffers.values() if buf and now - buf[-1]["ts"] <= 60]
+    def snapshot(self, now: float, exclude: str | None = None) -> dict:
+        """Traffic counts at ``now``. ``exclude``: the arrival being forecast, which training leaves out of
+        its own counts (features.py subtracts the flight itself), so the live inputs must too."""
+        live = [buf[-1] for icao, buf in self.buffers.items() if buf and now - buf[-1]["ts"] <= 60 and icao != exclude]
         air = [p for p in live if not p["ground_like"]]
         recent_landings = [ts for ts, _ in self.landings if now - 3600 <= ts <= now]
         recent_landings += [ts for ts in self.landed_at.values() if now - 3600 <= ts <= now]
@@ -184,7 +199,7 @@ class StreamProcessor:
             "ts": now,
             "airborne_100nm": sum(1 for p in air if p["dist_nm"] <= 100),
             "airborne_40nm": sum(1 for p in air if p["dist_nm"] <= 40),
-            "inbound_100nm": sum(1 for icao, t in self.inbound.items() if now - t <= 7200),
+            "inbound_100nm": sum(1 for icao, t in self.inbound.items() if now - t <= 7200 and icao != exclude),
             "holding_now": sum(1 for t in self.holding_until.values() if t >= now),
             "arrivals_60m": len(set(recent_landings)),
             "departures_60m": sum(1 for ts in self.departures if now - 3600 <= ts <= now),

@@ -7,7 +7,7 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 WORKDIR /app
 COPY pyproject.toml README.md ./
 COPY src ./src
-RUN pip install --no-cache-dir ".[live,fuel,web]"
+RUN pip install --no-cache-dir ".[live,fuel,explain,web]"
 
 COPY config ./config
 COPY data/ref ./data/ref

@@ -106,9 +106,18 @@ def _recent_median(t: np.ndarray, land_ts: np.ndarray, values: np.ndarray, windo
     return np.array([np.median(vals[a:b]) if b > a else np.nan for a, b in zip(lo, hi)])
 
 
-def build_training_frame(flights: pd.DataFrame, events: pd.DataFrame, metar: pd.DataFrame | None, cfg) -> pd.DataFrame:
+def build_training_frame(flights: pd.DataFrame, events: pd.DataFrame, metar: pd.DataFrame | None, cfg,
+                         include_diversions: bool = False) -> pd.DataFrame:
+    """Model inputs for every arrival at its 100 NM crossing (and the targets).
+
+    ``include_diversions``: also arrivals that crossed 100 NM inbound and then diverted (forecast at that crossing,
+    as the live processor does, with no target and an unknown entry sector). Replays use this; training does not.
+    """
     tz = cfg["airport"]["timezone"]
     arr = flights[(flights["kind"] == "arrival") & flights["asma100_entry_ts"].notna() & flights["landing_ts"].notna()]
+    if include_diversions and "t_in100" in flights:
+        div = flights[(flights["kind"] == "diversion") & flights["t_in100"].notna()]
+        arr = pd.concat([arr, div.assign(asma100_entry_ts=div["t_in100"])], ignore_index=True)
     arr = arr.sort_values("asma100_entry_ts").reset_index(drop=True)
     t = arr["asma100_entry_ts"].to_numpy(float)
     f = flights
@@ -149,7 +158,13 @@ def build_training_frame(flights: pd.DataFrame, events: pd.DataFrame, metar: pd.
     out["asma100_add_min"] = arr["asma100_add_s"] / 60.0
     out["asma100_min"] = arr["asma100_s"] / 60.0
     out["hold_min"] = arr["hold_s"].fillna(0) / 60.0
+    # not model inputs: the aircraft type and measured holding fuel, for the expected-fuel forecast
+    out["typecode"] = arr["typecode"] if "typecode" in arr else None
+    out["hold_fuel_kg"] = arr["hold_fuel_kg"] if "hold_fuel_kg" in arr else np.nan
     out["held"] = (arr["hold_s"].fillna(0) > 0).astype(int)
+    if include_diversions:
+        out["diverted_to"] = arr["diverted_to"] if "diverted_to" in arr else None
+        out["kind"] = arr["kind"]
     return out
 
 

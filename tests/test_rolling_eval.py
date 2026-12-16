@@ -7,7 +7,7 @@ import pandas as pd
 import pytest
 
 from holdingpattern.enrich.metar import metar_frame
-from holdingpattern.ml.features import WEATHER_FEATURES
+from holdingpattern.ml.features import WEATHER_FEATURES, build_training_frame
 from holdingpattern.ml.train import rolling_evaluation, rolling_weeks, train
 
 TZ = "Asia/Kolkata"
@@ -27,7 +27,7 @@ def synthetic_frame(days: int = 42, per_day: int = 50, seed: int = 3) -> pd.Data
     y = 0.5 * inbound + 6.0 * rain + rng.normal(0, 0.8, n)
     held = (y > np.quantile(y, 0.9)).astype(int)
     return pd.DataFrame({
-        "asma100_entry_ts": ts, "asma100_add_min": y, "held": held,
+        "asma100_entry_ts": ts, "asma100_add_min": y, "held": held, "hold_min": np.where(held == 1, y * 0.6, 0.0),
         "hour_sin": np.sin(2 * np.pi * hour / 24), "hour_cos": np.cos(2 * np.pi * hour / 24),
         "inbound_100nm": inbound, "has_rain": rain, "has_ts": 0.0, "wind_kt": rng.uniform(0, 15, n),
     })
@@ -48,9 +48,14 @@ def test_rolling_weeks_are_contiguous_local_weeks():
     assert weeks[-1][0] <= data["asma100_entry_ts"].max() < weeks[-1][1]
 
 
-def test_rolling_evaluation_never_trains_on_the_test_week():
+@pytest.fixture(scope="module")
+def rolled():
     data = synthetic_frame()
-    res = rolling_evaluation(data, FEATS, TZ, n_weeks=4, min_train=200, weather_features=WEATHER_FEATURES)
+    return data, rolling_evaluation(data, FEATS, TZ, n_weeks=4, min_train=200, weather_features=WEATHER_FEATURES)
+
+
+def test_rolling_evaluation_never_trains_on_the_test_week(rolled):
+    data, res = rolled
     weeks = res["weeks"]
     assert len(weeks) == 4 and all("model_mae_min" in w for w in weeks)
     for w in weeks:
@@ -67,9 +72,8 @@ def test_rolling_evaluation_never_trains_on_the_test_week():
     assert 0.5 < s["hold_roc_auc"] <= 1.0
 
 
-def test_weather_ablation_and_wet_dry_split():
-    data = synthetic_frame()
-    res = rolling_evaluation(data, FEATS, TZ, n_weeks=4, min_train=200, weather_features=WEATHER_FEATURES)
+def test_weather_ablation_and_wet_dry_split(rolled):
+    _, res = rolled
     ab = res["ablation"]
     assert set(ab["features_removed"]) == {"has_rain", "has_ts", "wind_kt"}
     # rain drives 6 minutes of the target, so taking weather away must hurt
@@ -185,3 +189,24 @@ def test_live_and_training_weather_inputs_match(cfg):
         for k in wx:
             a, b = live[k], row[k]
             assert (pd.isna(a) and pd.isna(b)) or a == pytest.approx(b), k
+
+
+def test_replays_forecast_arrivals_that_diverted(cfg):
+    """A diverted arrival is forecast at its 100 NM crossing (as live), but never trained on."""
+    store = synthetic_store(days=3, per_day=20)
+    fl = store.tables["flights"]
+    t_in = float(fl["asma100_entry_ts"].iloc[30]) + 60
+    div = pd.DataFrame([{"flight_id": "div1", "callsign": "IGO2002", "airline": "IGO", "kind": "diversion",
+                         "t_in100": t_in, "t_out100": t_in + 3000, "t_in40": np.nan, "t_out40": np.nan,
+                         "asma100_entry_ts": np.nan, "landing_ts": np.nan, "takeoff_ts": np.nan, "hold_s": 2440.0,
+                         "asma100_add_s": np.nan, "asma100_s": np.nan, "asma100_sector": None, "wake": "M",
+                         "landing_runway": None, "diverted_to": "BLR"}])
+    flights = pd.concat([fl, div], ignore_index=True)
+    events, metar = store.tables["events"], store.tables["metar"]
+    train_frame = build_training_frame(flights, events, metar, cfg)
+    assert "IGO2002" not in set(train_frame["callsign"])
+    replay_frame = build_training_frame(flights, events, metar, cfg, include_diversions=True)
+    row = replay_frame[replay_frame["callsign"] == "IGO2002"].iloc[0]
+    assert row["asma100_entry_ts"] == t_in and np.isnan(row["asma100_add_min"]) and row["diverted_to"] == "BLR"
+    assert row["kind"] == "diversion" and row["hold_min"] == pytest.approx(2440 / 60)
+    assert len(replay_frame) == len(train_frame) + 1

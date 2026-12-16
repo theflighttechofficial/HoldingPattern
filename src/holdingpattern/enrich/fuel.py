@@ -50,6 +50,29 @@ def _tas_kt(ias_kt: np.ndarray | None, gs_kt: np.ndarray, alt_ft: np.ndarray) ->
     return np.where(np.isnan(tas), gs, tas)
 
 
+HOLD_ALT_FT = 10_000.0   # a typical holding level at Chennai (the holds seen run from ~5,000 to 15,000 ft)
+HOLD_IAS_KT = 220.0      # below ICAO's 230 kt holding speed limit up to FL140
+
+
+@lru_cache(maxsize=512)
+def holding_fuel_flow_kg_min(typecode: str | None, alt_ft: float = HOLD_ALT_FT, ias_kt: float = HOLD_IAS_KT) -> float | None:
+    """OpenAP fuel flow in level holding flight (kg per minute), at 90% of maximum landing weight.
+
+    None when OpenAP is not installed or does not know the type.
+    """
+    if not typecode or not isinstance(typecode, str):
+        return None
+    model = _model(typecode.upper())
+    if model is None:
+        return None
+    ff, mlw, _, _ = model
+    tas = float(_tas_kt(np.array([ias_kt]), np.array([ias_kt]), np.array([alt_ft]))[0])
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        flow = float(np.asarray(ff.enroute(mass=MASS_FRACTION_OF_MLW * mlw, tas=tas, alt=alt_ft, vs=0)).ravel()[0])
+    return round(flow * 60.0, 2) if np.isfinite(flow) and flow > 0 else None
+
+
 def segment_fuel(typecode: str | None, samples: dict) -> dict | None:
     """Integrate fuel flow over resampled samples (keys: ts, alt_ft, gs, optional ias, vrate)."""
     if not typecode or not isinstance(typecode, str):

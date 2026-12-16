@@ -52,6 +52,13 @@ PREDICTIONS = [
     ("flight_id", "VARCHAR"), ("icao", "VARCHAR"), ("callsign", "VARCHAR"), ("ts", "TS"),
     ("model_version", "VARCHAR"), ("pred_hold_min", "DOUBLE"), ("pred_hold_prob", "DOUBLE"),
     ("pred_asma_add_min", "DOUBLE"), ("features", "VARCHAR"),
+    # the forecast range, expected holding fuel/CO2 and the top reasons (JSON list); pred_hold_min is
+    # the expected holding minutes (chance of holding x minutes if it holds)
+    ("pred_p10_min", "DOUBLE"), ("pred_p90_min", "DOUBLE"), ("pred_fuel_kg", "DOUBLE"), ("pred_co2_kg", "DOUBLE"),
+    ("typecode", "VARCHAR"), ("reasons", "VARCHAR"),
+    # the turnaround forecast: expected landing, minutes on the ground, chance it takes off again within
+    # 6 hours, and the expected next take-off from this airport
+    ("pred_eta_ts", "TS"), ("pred_turn_min", "DOUBLE"), ("pred_depart_prob", "DOUBLE"), ("pred_next_takeoff_ts", "TS"),
 ]
 
 TABLES = {

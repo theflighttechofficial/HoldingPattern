@@ -113,6 +113,14 @@ def cmd_train(args, cfg) -> int:
     return 0
 
 
+def cmd_export_model(args, cfg) -> int:
+    from .ml.export import export_model
+
+    res = export_model(args.model_dir or cfg["model"]["dir"], args.out, None if args.no_check else args.check, cfg)
+    print(json.dumps(res, indent=2))
+    return 0
+
+
 def cmd_report(args, cfg) -> int:
     from .report.build import build_report
 
@@ -267,6 +275,14 @@ def build_parser() -> argparse.ArgumentParser:
     tr.add_argument("--out", help="model directory (default model.dir)")
     store_args(tr)
     tr.set_defaults(func=cmd_train)
+
+    em = sub.add_parser("export-model", help="write the trained forecast as JSON trees for the browser")
+    em.add_argument("--model-dir", help="trained model directory (default model.dir)")
+    em.add_argument("--out", default="site/data/model-trees.json", help="browser model (default site/data/model-trees.json)")
+    em.add_argument("--check", default="models/model-check.json",
+                    help="Python forecasts for the test arrivals, for scripts/check-model.mjs (default models/model-check.json)")
+    em.add_argument("--no-check", action="store_true", help="skip the check file")
+    em.set_defaults(func=cmd_export_model)
 
     rpt = sub.add_parser("report", help="build the self-contained HTML 'Chennai Skies' report")
     rpt.add_argument("--start", required=True, help="first UTC date (YYYY-MM-DD)")

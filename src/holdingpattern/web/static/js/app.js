@@ -2,6 +2,7 @@
 import { MapView } from './map.js';
 import { Timeline, LiveState, PH, distNm, bearing } from './timeline.js';
 import { LiveEngine, runwayHeadings as headingsOf } from './engine.js';
+import { Forecaster, decodeMetar } from './predict.js';
 import { SnapshotStore } from './store.js';
 import { createExplorer } from './explore.js';
 import { airlineOf, flightNo, typeName, AIRLINES } from './ref.js';
@@ -246,10 +247,49 @@ function newEngine() {
   return e;
 }
 
+// ------------------------------------------------------------------ forecasts in the browser (predict.js)
+// On Connect, the page loads the exported model (data/model-trees.json, about 1.5 MB, ~300 KB compressed) and the
+// latest Chennai METARs from this site's /api/metar function (refreshed every 10 minutes), and the live engine
+// forecasts every arrival that crosses 100 NM. Without them the live map works as before, just without forecasts.
+const METAR_EVERY_MS = 600000;
+
+async function loadForecaster() {
+  if (App.forecaster !== undefined) return App.forecaster;
+  try {
+    const model = await getJSON('data/model-trees.json');
+    App.forecaster = new Forecaster(model);
+  } catch (e) {
+    App.forecaster = null;   // no model in this build: live view without forecasts
+  }
+  return App.forecaster;
+}
+
+async function refreshMetar() {
+  const url = App.site?.metar_api;
+  if (!url) return;
+  try {
+    const d = await fetchTimeout(url, 10000);
+    const obs = (d.obs || []).filter(o => o.raw && o.ts).map(o => ({ ...decodeMetar(o.raw), ts: o.ts })).sort((x, y) => x.ts - y.ts);
+    if (obs.length) App.metar = obs;
+  } catch (e) { /* weather is optional: forecasts go on without it */ }
+}
+
+/** The METAR in force at ts: the latest report at or before it, no older than the model's limit (3 hours). */
+function metarAt(ts) {
+  const obs = App.metar || [], maxAge = App.forecaster?.m.metar_max_age_s || 10800;
+  for (let k = obs.length - 1; k >= 0; k--) if (obs[k].ts <= ts) return ts - obs[k].ts <= maxAge ? obs[k] : null;
+  return null;
+}
+
 async function connectDirect() {
   if (App.direct || !canConnect()) return;
   setConnectBtn('connecting');
   const engine = newEngine();
+  const fc = await loadForecaster();
+  if (fc) {
+    await refreshMetar();
+    engine.setForecaster(fc, metarAt);
+  }
   let snap;
   try {
     snap = await fetchTimeout(liveUrl(focusQuery()), 12000);
@@ -296,6 +336,7 @@ async function connectDirect() {
     d.timer = setTimeout(step, d.interval);
   };
   App.direct.timer = setTimeout(step, App.direct.interval);
+  if (fc) App.direct.metarTimer = setInterval(refreshMetar, METAR_EVERY_MS);
   setConnectBtn('connected'); setPill();
   if (App.view !== 'live') setView('live');
   toast(multi ? `Live: ${snap.ac.length} aircraft around ${App.focus.iata || App.focus.icao} now; sweeping the rest of India` : `Live: ${snap.ac.length} aircraft around ${App.focus.iata || App.focus.icao} right now`);
@@ -304,7 +345,7 @@ async function connectDirect() {
 function disconnectDirect() {
   const d = App.direct;
   if (!d) return;
-  clearTimeout(d.timer); clearTimeout(d.hideTimer);
+  clearTimeout(d.timer); clearTimeout(d.hideTimer); clearInterval(d.metarTimer);
   if (App.liveState?.now) App.store.update(d.engine.snapshot(App.liveState.now));   // keep what this session saw
   App.direct = null; App.liveState = null; App.liveSource = null; App.liveOK = false; App.liveKind = 'none';
   App.selected = null; App.highlight = null;
@@ -417,7 +458,7 @@ function setView(view, push = true) {
   App.view = view;
   const main = $('#main');
   main.dataset.view = view;
-  const isPage = ['insights', 'model', 'about'].includes(view);
+  const isPage = ['insights', 'model', 'about', 'arrivals'].includes(view);
   main.classList.toggle('pageview', isPage);
   for (const b of document.querySelectorAll('[data-view]')) {
     if (b.closest('.tabs')) b.setAttribute('aria-selected', String(b.dataset.view === view));
@@ -426,12 +467,15 @@ function setView(view, push = true) {
   $('#page-insights').hidden = view !== 'insights';
   $('#page-model').hidden = view !== 'model';
   $('#page-about').hidden = view !== 'about';
+  $('#page-arrivals').hidden = view !== 'arrivals';
   $('#panel-live').hidden = view !== 'live';
   $('#panel-replays').hidden = view !== 'replays';
   if (view === 'live' && App.replay) closeReplay(false);
+  if (['insights', 'model', 'about'].includes(view)) endJudge();
   if (view === 'insights') renderInsights();
   if (view === 'model') renderModel();
   if (view === 'about') renderAbout();
+  if (view === 'arrivals') renderArrivals();
   if (view === 'replays') renderReplaysList(true);
   if (!isPage) { App.map.resize(); App.map.dirty = true; }
   lastPanelKey = '';
@@ -443,10 +487,11 @@ function setView(view, push = true) {
 function route() {
   const h = decodeURIComponent(location.hash.slice(1));
   let m;
+  if (h === 'judge') { if (!App.judge) startJudge(); return; }
   if ((m = h.match(/^replay-([a-z0-9-]+)$/))) { setView('replays', false); openReplay({ kind: 'featured', id: m[1] }); return; }
   if ((m = h.match(/^day-(\d{4}-\d{2}-\d{2})$/))) { setView('replays', false); openReplay({ kind: 'day', date: m[1] }); return; }
   if ((m = h.match(/^apt-([A-Za-z0-9]{3,4})$/))) { setView('live', false); const a = aptFrom(m[1]); if (a) focusAirport(a, { fly: true }); return; }
-  setView(['live', 'replays', 'insights', 'model', 'about'].includes(h) ? h : 'live', false);
+  setView(['live', 'arrivals', 'replays', 'insights', 'model', 'about'].includes(h) ? h : 'live', false);
 }
 
 // ------------------------------------------------------------------ replays
@@ -492,6 +537,7 @@ async function openReplay({ kind, id, date, t, focus }) {
 }
 
 function closeReplay(goLive = true) {
+  endJudge();
   App.replay = null; App.highlight = null; App.selected = null;
   App.map.focusLabels = new Set();
   $('#player').hidden = true;
@@ -514,6 +560,108 @@ function syncPlayer() {
   $('#ptime').textContent = `${dayLabel(r.T)} ${hm(r.T)}`;
 }
 let seeking = false;
+
+// ------------------------------------------------------------------ judge mode
+// A guided replay for judges and first-time visitors (the Judge mode button, or #judge): a featured night from a set
+// time at 30x with the forecasts on screen, then a jump to one flight's hold, followed to its end. The captions are
+// written from the replay's own data and follow replay time, so pausing or seeking keeps them in step.
+async function startJudge() {
+  const J = App.meta?.judge;
+  if (!J) return;
+  endJudge();
+  if (App.direct) disconnectDirect();
+  await openReplay({ kind: 'featured', id: J.replay, t: J.start });
+  const r = App.replay;
+  if (!r || r.id !== J.replay) return;
+  r.speed = J.speed; $('#speed').value = String(J.speed);
+  r.focusCleared = true;                       // select the flight at the jump, not before
+  const ev = r.tl.events;
+  const hold = ev.find(e => e.type === 'hold' && e.c === J.focus);
+  const div = ev.find(e => e.type === 'suspected_diversion' && e.c === J.focus && (!hold || e.s >= hold.s));
+  App.judge = { J, icao: r.tl.byCallsign.get(J.focus), hold, div, stage: -1, jumped: false, drawnAt: 0 };
+  const home = App.home || App.meta.airport;
+  App.map.flyTo(home.lat, home.lon, 110);
+  $('#judge-card').hidden = false;
+  history.replaceState(null, '', '#judge');
+}
+
+function endJudge() {
+  if (!App.judge) return;
+  App.judge = null;
+  const card = $('#judge-card');
+  card.hidden = true; card.innerHTML = '';
+}
+
+function judgeStage(T) {
+  const j = App.judge, h = j.hold;
+  if (!j.jumped) return 0;
+  if (!h || T < h.e) return 1;
+  if (T < h.e + 600) return 2;
+  return 3;
+}
+
+function judgeTick(T) {
+  const j = App.judge, r = App.replay;
+  if (!r) { endJudge(); return; }
+  if (!j.jumped && T >= j.J.jump_at && j.hold) {
+    // the jump: a minute before the hold starts, with the flight selected and the hold in view
+    j.jumped = true;
+    r.T = Math.max(r.tl.start, j.hold.s - 60);
+    App.selected = j.icao; App.highlight = null;
+    const mid = j.hold.path?.[Math.floor((j.hold.path.length || 1) / 2)];
+    const home = App.home || App.meta.airport;
+    if (mid) App.map.flyTo((mid[0] + home.lat) / 2, (mid[1] + home.lon) / 2, 45);
+  }
+  const stage = judgeStage(r.T);
+  const now = performance.now();
+  if (stage === j.stage && now - j.drawnAt < 1000) return;
+  j.stage = stage; j.drawnAt = now;
+  renderJudge(r.T);
+}
+
+function renderJudge(T) {
+  const j = App.judge, r = App.replay;
+  if (!j || !r) return;
+  const { J, hold: h, div } = j;
+  const preds = r.tl.predsAt(T);
+  const fc = r.tl.preds.find(p => p.c === J.focus && (!h || p.ts <= h.s));
+  const tn = typeName(r.tl.tracks.get(j.icao)?.t || fc?.t) || 'aircraft';
+  const an = /^[AEIOU]/.test(tn) ? 'an' : 'a';
+  let text;
+  if (j.stage === 0) {
+    text = `Diwali night at ${esc(App.meta.airport.iata)}, ${dateLabel(F.iso.format(T * 1000))}, replayed at ${nf(r.speed)}×. Every arrival gets a forecast the moment it crosses 100 NM: the extra minutes it will need to reach the runway, a likely range, the chance it holds and the inputs that moved the forecast. They appear in the list as each aircraft crosses the ring.`;
+  } else if (j.stage === 1 && h) {
+    let call = '';
+    if (fc) {
+      const said = `at 100 NM (${hm(fc.ts)}) it gave ${signed(fc.pred)} min and ${holdChance(fc.prob)} chance of holding`;
+      call = fc.prob < 0.2 ? ` The forecast missed this one: ${said}.` : fc.prob >= 0.5 ? ` The forecast saw it coming: ${said}.` : ` ${said[0].toUpperCase()}${said.slice(1)}.`;
+    }
+    const at = h.path?.length ? h.path[Math.floor(h.path.length / 2)] : null;
+    // distance as the detector reports it (as in the replay's blurb), direction from the middle of the pattern
+    const apt = App.meta.airport;
+    const where = h.dist != null ? `${nf(h.dist)} NM${at ? ` ${COMPASS[Math.round(bearing(apt.lat, apt.lon, at[0], at[1]) / 45) % 8]} of ${apt.iata}` : ' out'}` : at ? dirWord(at[0], at[1]) : '';
+    text = `<b>${esc(J.focus)}</b>, ${an} ${esc(tn)}, starts holding ${esc(where)}${h.alt ? ` at ${nf(Math.round(h.alt / 100) * 100)} ft` : ''} at ${hm(h.s)}.${call} ${esc(J.weather || '')}`;
+  } else if (j.stage === 2 && h) {
+    const fuel = h.fuel ? ` Holding burned about ${nf(Math.round(h.fuel / 10) * 10)} kg of fuel (${nf(h.fuel * 3.16 / 1000, 1)} t of CO₂).` : '';
+    text = `After ${nf(h.min, 0)} minutes and ${nf(h.laps)} laps, <b>${esc(J.focus)}</b> gives up at ${hm(h.e)}${div?.to ? ` and turns for ${esc(div.to === 'BLR' ? 'Bengaluru (BLR)' : div.to)}` : ''}.${fuel}`;
+  } else {
+    text = `Every hold, go-around and diversion here was found in open ADS-B data, and every arrival was forecast at 100 NM and scored when it landed. The Arrivals board does the same for the flights in the air right now.`;
+  }
+  const rows = preds.slice(0, 3).map(p => `<li${p.c === J.focus ? ' class="me"' : ''}><b>${esc(p.c)}</b><span>${signed(p.pred)} min${p.lo != null && p.hi != null ? ` <small>(${signed(p.lo)} to ${signed(p.hi)})</small>` : ''}</span><span>${p.prob != null ? `${holdChance(p.prob)} hold` : ''}</span><span>${p.div ? `diverted to ${esc(p.div)}` : p.actual != null ? `actual ${signed(p.actual)}` : '<small>in the air</small>'}</span></li>`).join('');
+  const dots = [0, 1, 2, 3].map(k => `<i class="${k <= j.stage ? 'on' : ''}"></i>`).join('');
+  const end = j.stage === 3 ? `<div class="jbtns"><button class="btn" data-act="judge-view" data-v="arrivals">Arrivals board</button><button class="btn" data-act="judge-view" data-v="model">How accurate is it?</button><button class="btn" data-act="judge-again">Watch again</button></div>` : '';
+  put($('#judge-card'), `<div class="jhead"><b>Judge mode</b><span class="jdots" aria-hidden="true">${dots}</span><button class="jx" data-act="judge-exit" aria-label="Leave judge mode">&times;</button></div>
+    <p>${text}</p>
+    ${rows ? `<p class="jsub">Latest forecasts at 100 NM</p><ul class="jlist">${rows}</ul>` : ''}${end}`);
+}
+
+function onJudgeClick(e) {
+  const b = e.target.closest('[data-act]');
+  if (!b) return;
+  if (b.dataset.act === 'judge-exit') { endJudge(); return; }
+  if (b.dataset.act === 'judge-again') { startJudge(); return; }
+  if (b.dataset.act === 'judge-view') { const v = b.dataset.v; endJudge(); setView(v); }
+}
 
 // ------------------------------------------------------------------ panels
 let lastPanelKey = '';
@@ -555,9 +703,15 @@ function predRows(preds) {
   return `<ul class="list">${preds.slice(0, 10).map(p => `<li><button class="row" data-act="sel" data-c="${esc(p.c)}" data-i="${esc(p.i || '')}">
     <span class="ic"><svg viewBox="0 0 24 24">${ICON.prediction}</svg></span>
     <span class="main"><div class="t1">${esc(p.c)} <span class="chip">${esc(p.a || p.t || '')}</span></div>
-      <div class="t2">at 100 NM ${hm(p.ts)}${p.prob != null ? ` · ${nf(p.prob * 100)}% chance of holding` : ''}</div>
-      <div class="bar"><i style="width:${Math.max(2, (Math.max(0, p.pred || 0) / max) * 100)}%"></i></div></span>
-    <span class="side">predicted <b>${signed(p.pred)}</b><br>${p.actual != null ? `actual <b>${signed(p.actual)}</b>` : 'not landed'}</span></button></li>`).join('')}</ul>`;
+      <div class="t2">at 100 NM ${hm(p.ts)}${p.prob != null ? ` · ${holdChance(p.prob)} chance of holding` : ''}${p.fuel != null && p.fuel >= 10 ? ` · ~${nf(p.fuel)} kg holding fuel expected` : ''}</div>
+      <div class="bar"><i style="width:${Math.max(2, (Math.max(0, p.pred || 0) / max) * 100)}%"></i></div>
+      ${p.why && p.why.length ? `<div class="why">${p.why.map(esc).join(' · ')}</div>` : ''}</span>
+    <span class="side">predicted <b>${signed(p.pred)}</b>${p.lo != null && p.hi != null ? `<br><small>likely ${signed(p.lo)} to ${signed(p.hi)}</small>` : ''}<br>${p.actual != null ? `actual <b>${signed(p.actual)}</b>` : p.div ? `diverted to <b>${esc(p.div)}</b>` : 'not landed'}</span></button></li>`).join('')}</ul>`;
+}
+
+// "under 1%" rather than "0%": the model never rules a hold out completely
+function holdChance(prob) {
+  return prob < 0.01 ? 'under 1%' : `${nf(prob * 100)}%`;
 }
 
 function feedText(it) {
@@ -571,7 +725,7 @@ function feedText(it) {
     case 'touch_and_go': return [`${c} touch-and-go${it.rw ? ` on ${esc(it.rw)}` : ''}`, 'ink'];
     case 'suspected_diversion': return [`${c} left the approach${it.to ? ` for ${esc(it.to)}` : ''} (suspected diversion)`, 'ink'];
     case 'emergency_squawk': return [`${c} squawked ${esc(it.squawk || 'emergency')}`, 'crit'];
-    case 'prediction': return [`${c} crossed 100 NM · predicted ${signed(it.pred)} min`, ''];
+    case 'prediction': return [`${c} crossed 100 NM · predicted ${signed(it.pred)} min${it.lo != null && it.hi != null ? ` (likely ${signed(it.lo)} to ${signed(it.hi)})` : ''}`, ''];
     default: return [`${c} ${esc(it.kind)}`, ''];
   }
 }
@@ -638,7 +792,7 @@ function renderSel(T, frame, s) {
     <div><b>${a.gs == null ? '–' : `${nf(a.gs)} kt`}</b><span>Ground speed</span></div>
     <div><b>${a.trk == null ? '–' : `${String(Math.round(a.trk) % 360).padStart(3, '0')}°`}</b><span>Track</span></div>
     <div><b>${vrText(vr, a.ph)}</b><span>ft/min</span></div></div>`;
-  const predLine = pred ? `<p class="pred">Model at 100 NM (${hm(pred.ts)}): <b>${signed(pred.pred)} min</b> extra${pred.prob != null ? `, ${nf(pred.prob * 100)}% chance of holding` : ''}${pred.actual != null ? ` · actual <b>${signed(pred.actual)} min</b>` : ''}.</p>` : '';
+  const predLine = pred ? `<p class="pred">Model at 100 NM (${hm(pred.ts)}): <b>${signed(pred.pred)} min</b> extra${pred.prob != null ? `, ${holdChance(pred.prob)} chance of holding` : ''}${pred.actual != null ? ` · actual <b>${signed(pred.actual)} min</b>` : pred.div ? ` · diverted to <b>${esc(pred.div)}</b>` : ''}.</p>` : '';
   const holdLine = hold ? `<p class="pred">Holding since ${hm(hold.s)} (${nf((T - hold.s) / 60)} min)${hold.alt ? `, around ${nf(Math.round(hold.alt / 100) * 100)} ft` : ''}.</p>` : '';
   put(el, `<div class="sel-h"><h3>${esc(a.c || a.i)}</h3><span class="chip ${PHASE_CLS[a.ph]}">${PHASE[a.ph]}</span><button class="x" data-act="unsel" aria-label="Clear selection">&times;</button></div>
     <p class="sel-sub">${[flightNo(a.c), a.a || airlineOf(a.c), typeName(a.t), a.ap && X ? `near ${X.aptLabel(a.ap)}` : dirWord(a.lat, a.lon)].filter(Boolean).map(esc).join(' · ')}</p>${facts}${spark(prof, T)}${holdLine}${predLine}`);
@@ -853,6 +1007,7 @@ async function renderInsights() {
       <section class="card"><h2>Extra arrival time by hour</h2><p class="sub">Median, by the hour (${F.zone}) the flight crossed 100 NM. Worst hour: ${String(S.worst_hour).padStart(2, '0')}:00</p>${S.chart_hour}</section>
       <section class="card"><h2>Holding by airline</h2><p class="sub">Total holding minutes, top airlines</p>${S.chart_airlines}</section>
     </div>
+    ${turnaroundSection(S.turnaround)}
     <section class="card" style="margin-top:14px"><h2>Longest holds</h2><p class="sub">Top ${holds.length} by duration. Fuel from OpenAP at 90% of maximum landing weight.</p>
       <div class="tbl"><table><thead><tr><th>When (${F.zone})</th><th>Flight</th><th>Type</th><th>Minutes</th><th>Laps</th><th>Altitude</th><th>Distance</th><th>Fuel</th><th></th></tr></thead><tbody>
       ${holds.map(h => `<tr><td>${dayLabel(h.s)} ${hm(h.s)}</td><td><b>${esc(h.c)}</b><br><span class="note">${esc(h.a || '')}</span></td><td>${esc(h.t || '')}</td><td>${nf(h.min, 1)}</td><td>${h.laps ?? '–'}</td><td>${h.alt ? nf(h.alt) + ' ft' : '–'}</td><td>${nf(h.dist)} NM</td><td>${h.fuel ? nf(h.fuel) + ' kg' : '–'}</td><td>${replayBtn(h.s, h.c)}</td></tr>`).join('')}
@@ -871,6 +1026,37 @@ async function renderInsights() {
   </div>`;
   el.dataset.done = '1';
   bindChartTips(el);
+}
+
+/** Insights: how long aircraft stay on the ground between landing and their next take-off, per airline. */
+function turnaroundSection(t) {
+  if (!t || !t.n_turns) return '';
+  const code = esc(App.meta.airport.iata);
+  const rows = (t.by_airline || []).slice(0, 15).map(r => `<tr><td><b>${esc(r.airline || '–')}</b></td><td>${nf(r.n_turns)}</td><td><b>${nf(r.median_min)}</b> min</td><td>${nf(r.p25_min)}–${nf(r.p75_min)} min</td><td>${nf(r.pairing_rate * 100)}%</td></tr>`).join('');
+  const types = (t.by_type || []).slice(0, 8).map(r => `${esc(r.typecode)} ${nf(r.median_min)} min`).join(' · ');
+  return `<section class="card" style="margin-top:14px"><h2>Turnaround at ${code}</h2>
+    <p class="sub">Minutes on the ground between landing and the same aircraft's next take-off from ${code} (matched by its ICAO transponder address, within 6 hours). ${nf(t.pairing_rate * 100)}% of ${nf(t.n_landings)} landings were matched; the rest stayed longer or their departure was not seen. Median ${nf(t.median_min)} min, middle half ${nf(t.p25_min)}–${nf(t.p75_min)} min.</p>
+    ${rows ? `<div class="tbl"><table><thead><tr><th>Airline</th><th>Turnarounds</th><th>Median</th><th>Middle half</th><th>Landings matched</th></tr></thead><tbody>${rows}</tbody></table></div>` : '<p class="note">No airline has 10 turnarounds in this period yet.</p>'}
+    ${types ? `<p class="note" style="margin-top:8px">Median by aircraft type: ${types}</p>` : ''}</section>`;
+}
+
+/** Model page: the turnaround forecast against its baseline. */
+function turnaroundCard(m) {
+  const t = m.turnaround;
+  if (!t || !t.turnaround) return '';
+  const code = esc(App.meta.airport.iata);
+  const ta = t.turnaround, nx = t.next_takeoff_from_100nm || {}, dp = t.departs_within_6h, ab = t.ablation_recent_medians;
+  const rows = [
+    ['Minutes on the ground (MAE)', `<b>${nf(ta.model_mae_min, 1)}</b> min`, `${nf(ta.baseline_mae_min, 1)} min for the median per airline and type (${nf(ta.improvement_pct)}% better); ${nf(t.n_test_turns)} test turnarounds`],
+    ['Next take-off time, forecast at 100 NM (MAE)', `<b>${nf(nx.model_mae_min, 1)}</b> min`, `${nf(nx.baseline_mae_min, 1)} min for unimpeded time + median delay + median turnaround`],
+  ];
+  if (dp) rows.push(['Takes off again within 6 hours? (ROC AUC)', `<b>${nf(dp.auc, 2)}</b>`, `Brier ${nf(dp.brier, 3)}; ${nf(dp.base_rate * 100)}% of landings are matched in training`]);
+  rows.push(['Landings matched to a take-off', `<b>${nf(t.pairing.pairing_rate * 100, 1)}%</b>`, `${nf(t.pairing.n_paired)} of ${nf(t.pairing.n_landings)}; median turnaround ${nf(t.pairing.median_min)} min`]);
+  if (ab) rows.push(['Adding recent turnaround medians', `${nf(ab.model_mae_min, 1)} min`, `against ${nf(ab.without_mae_min, 1)} min without them, so the deployed model leaves them out`]);
+  const per = (t.by_airline || []).slice(0, 6).map(r => `<tr><td>${esc(r.airline)}</td><td>${nf(r.n)}</td><td><b>${nf(r.model_mae_min, 1)}</b></td><td>${nf(r.baseline_mae_min, 1)}</td></tr>`).join('');
+  return `<section class="card" style="margin-top:14px"><h2>When will it take off again?</h2><p class="sub">At 100 NM the model also forecasts when the same aircraft will next take off from ${code}: its expected landing plus a forecast of the time on the ground, from the forecast delay, airline, aircraft type and the time and weekday of landing. Scored on the test period.</p>
+    <div class="grid g2"><div class="tbl"><table><tbody>${rows.map(r => `<tr><td>${r[0]}</td><td>${r[1]}</td><td class="note">${r[2]}</td></tr>`).join('')}</tbody></table></div>
+    ${per ? `<div class="tbl"><table><thead><tr><th>Airline</th><th>Test turnarounds</th><th>Model MAE (min)</th><th>Baseline MAE (min)</th></tr></thead><tbody>${per}</tbody></table></div>` : ''}</div></section>`;
 }
 
 // ------------------------------------------------------------------ model page
@@ -903,6 +1089,8 @@ async function renderModel() {
           <ul class="imp">${imp.map(x => `<li><span>${esc(x.label)}</span><span class="v">${nf(x.value, 2)} min</span><div class="bar"><i style="width:${(x.value / maxImp) * 100}%"></i></div></li>`).join('')}</ul></section>
       </div>
       ${rollingCards(m)}
+      ${forecastCard(m)}
+      ${turnaroundCard(m)}
       <section class="card" style="margin-top:14px"><h2>Predicted against actual</h2><p class="sub">Each dot is one test arrival. On the dashed line the prediction was exact; hover or tap a dot.</p>${scatter(M.test_predictions || [])}</section>
       <section class="card" style="margin-top:14px"><h2>Live scoreboard</h2><p class="sub">Predictions made in this session whose flight has landed</p><div id="scoreboard"></div></section>
       <p class="note" style="margin-top:18px">${m.weather_features ? `Weather comes from the Chennai METAR (wind, gusts, visibility, cloud base, rain, thunderstorm, haze, crosswind on the runway in use), the latest report no more than 3 hours old${m.metar_coverage != null ? `, available for ${nf(m.metar_coverage * 100)}% of arrivals` : ''}. ` : 'Weather (METAR) was not available for training, so the model sees fog and storms only through their effect on traffic. '}Model trained ${esc(String(m.trained_at || '').slice(0, 10))}.</p>
@@ -939,6 +1127,99 @@ function rollingCards(m) {
       ${wx.map(k => `<tr><td>${wxName[k]}</td><td>${nf(by[k].n)}</td><td>${nf(by[k].mean_actual_min, 1)}</td><td><b>${nf(by[k].model_mae_min, 2)}</b></td><td>${nf(by[k].model_without_weather_mae_min, 2)}</td><td>${nf(by[k].baseline_hour_of_day_mae_min, 2)}</td></tr>`).join('')}</tbody></table></div>
       <p class="note" style="margin-top:8px">“Thunderstorm” includes a report of towering cumulus or cumulonimbus cloud near the airport.</p></section>` : ''}
   </div>`;
+}
+
+// The rest of a forecast: the 80% range, the hold chance (calibration), expected holding, reasons and fuel.
+function forecastCard(m) {
+  const R = m.rolling || {};
+  const fr = R.forecast_range || m.forecast_range, hold = R.hold || m.hold_classifier, hm = R.hold_minutes || m.hold_minutes;
+  if (!fr && !(hold && hold.calibration)) return '';
+  const src = R.forecast_range ? `the ${nf(R.summary?.weeks_scored)} rolling test weeks` : 'the test period';
+  const rows = [];
+  if (fr) rows.push(['Actual inside the “likely” range', `<b>${nf(fr.coverage_p10_p90 * 100)}%</b>`, `aim 75–85% (an 80% range); ${nf(fr.below_p10 * 100)}% came in under, ${nf(fr.above_p90 * 100)}% over; range ${nf(fr.mean_width_min, 1)} min wide on average`]);
+  if (hold && hold.roc_auc != null) rows.push(['Will it hold? (ROC AUC)', `<b>${nf(hold.roc_auc, 2)}</b>`, `${nf(hold.test_positives)} holding arrivals of ${nf(hold.n)}`]);
+  if (hold && hold.brier != null) rows.push(['Hold chance (Brier score)', `<b>${nf(hold.brier, 4)}</b>`, `${nf(hold.brier_base_rate, 4)} for always forecasting the usual hold rate${hold.brier_skill != null ? ` (${nf(hold.brier_skill * 100)}% better)` : ''}`]);
+  if (hm) rows.push(['Expected holding minutes (MAE)', `<b>${nf(hm.mae_min, 2)}</b> min`, `${nf(hm.baseline_mean_mae_min, 2)} min for the average; ${nf(hm.mean_actual_min, 2)} min held per arrival on average`]);
+  const reg = m.regressors || {}, ex = m.explanations || {};
+  if (reg.lightgbm) rows.push(['Reasons (LightGBM twin, MAE)', `<b>${nf(reg.lightgbm.mae_min, 2)}</b> min`, `main model (${m.main_regressor === 'lightgbm' ? 'LightGBM' : 'gradient boosting'}) ${nf(m.model.mae_min, 2)} min; the reasons add up to the twin's forecast exactly${ex.max_additivity_error != null ? ` (largest gap ${ex.max_additivity_error.toExponential(0)} min)` : ''}`]);
+  const fuel = m.fuel;
+  if (fuel && fuel.default_kg_min) rows.push(['Holding fuel flow', `<b>${nf(fuel.default_kg_min, 1)}</b> kg/min`, `measured over ${nf(fuel.holds_used)} real holds; per type for ${esc((fuel.measured_types || []).join(', '))}, OpenAP for the rest. CO₂ = 3.16 × fuel`]);
+  const cal = (hold && hold.calibration) || [];
+  const calRows = cal.filter(c => c.n >= 5).map(c => `<tr><td>${nf(c.bin[0] * 100)}–${nf(c.bin[1] * 100)}%</td><td>${nf(c.n)}</td><td>${nf(c.mean_forecast * 100, 1)}%</td><td>${nf(c.observed * 100, 1)}%</td></tr>`).join('');
+  return `<section class="card" style="margin-top:14px"><h2>How good is the whole forecast?</h2><p class="sub">Each arrival gets a likely range, a chance of holding, the expected holding minutes, fuel and CO₂, and the three inputs that moved its forecast most. Scored on ${src}.</p>
+    <div class="grid g2"><div class="tbl"><table><tbody>${rows.map(r => `<tr><td>${r[0]}</td><td>${r[1]}</td><td class="note">${r[2]}</td></tr>`).join('')}</tbody></table></div>
+    ${calRows ? `<div class="tbl"><table><thead><tr><th>Forecast chance of holding</th><th>Arrivals</th><th>Average forecast</th><th>Really held</th></tr></thead><tbody>${calRows}</tbody></table><p class="note" style="margin-top:8px">When the forecast says 25%, about a quarter of those arrivals should hold. Bins with fewer than 5 arrivals are left out.</p></div>` : ''}</div></section>`;
+}
+
+// ------------------------------------------------------------------ arrivals board
+// Every arrival forecast at 100 NM: the likely extra minutes and range, the chance of holding, the top reasons, then
+// the actual extra time and the error once it lands. Works with every feed: Connect live (forecasts made in this
+// browser), a HoldingPattern server, the simulated day and replays.
+function renderArrivals() {
+  const el = $('#page-arrivals');
+  const s = source(), T = nowT();
+  const preds = s && s.predsAt ? s.predsAt(T) : [];
+  const done = preds.filter(p => p.actual != null && p.pred != null);
+  const mae = done.length ? done.reduce((a, p) => a + Math.abs(p.pred - p.actual), 0) / done.length : null;
+  const inside = done.filter(p => p.lo != null && p.hi != null);
+  const cover = inside.length ? inside.filter(p => p.actual >= p.lo && p.actual <= p.hi).length / inside.length : null;
+  const dist = new Map();
+  if (s && s.frame) for (const a of s.frame(T)) dist.set(a.i, a);
+  const home = App.home || App.meta.airport;
+  const distOf = p => {
+    const a = p.i ? dist.get(p.i) : [...dist.values()].find(x => x.c === p.c);
+    return a && a.ph !== PH.GROUND ? distNm(a.lat, a.lon, home.lat, home.lon) : null;
+  };
+  const mode = App.replay ? 'Replay' : App.liveKind === 'api' ? (App.liveSource?.direct ? 'Live, forecast in your browser' : 'Live from the server')
+    : App.liveKind === 'sim' ? 'Simulated live (a recorded day)' : 'No feed';
+  // turnaround: forecast next take-off against the actual one, for aircraft that took off again
+  const turned = preds.filter(p => p.dep != null && p.dep_act != null);
+  const turnMae = turned.length ? turned.reduce((a, p) => a + Math.abs(p.dep - p.dep_act), 0) / turned.length / 60 : null;
+  const warm = App.liveSource?.direct && preds.some(p => p.warm);
+  const noModel = App.liveSource?.direct && App.forecaster === null;
+  const rows = preds.slice(0, 60).map(p => {
+    const d = p.actual == null ? distOf(p) : null;
+    const err = p.actual != null && p.pred != null ? p.pred - p.actual : null;
+    const inRange = p.actual != null && p.lo != null && p.hi != null ? p.actual >= p.lo && p.actual <= p.hi : null;
+    return `<li class="arr${p.actual != null ? ' landed' : ''}"><button class="row" data-act="sel" data-c="${esc(p.c)}" data-i="${esc(p.i || '')}">
+      <span class="who"><b>${esc(p.c)}</b><span class="chip">${esc(p.a || airlineOf(p.c) || '')}</span><small>${esc(p.t || '')}${p.t && typeName(p.t) ? ` · ${esc(typeName(p.t))}` : ''}</small></span>
+      <span class="when"><small>at 100 NM</small> ${hm(p.ts)}${d != null ? `<br><small>${nf(d)} NM out now</small>` : p.land ? `<br><small>landed ${hm(p.land)}</small>` : ''}</span>
+      <span class="fc"><b>${signed(p.pred)}</b> min${p.lo != null && p.hi != null ? `<br><small>likely ${signed(p.lo)} to ${signed(p.hi)}</small>` : ''}</span>
+      <span class="hc">${p.prob != null ? `<b>${holdChance(p.prob)}</b><br><small>chance of holding${p.fuel != null && p.fuel >= 10 ? `, ~${nf(p.fuel)} kg fuel` : ''}</small>` : ''}</span>
+      <span class="act">${p.actual != null ? `actual <b>${signed(p.actual)}</b><br><small>${err != null ? `off by ${nf(Math.abs(err), 1)} min` : ''}${inRange === false ? ', outside the range' : inRange ? ', inside the range' : ''}</small>` : p.div ? `diverted to <b>${esc(p.div)}</b>${p.held_min ? `<br><small>after ${nf(p.held_min)} min holding</small>` : ''}` : '<small>not landed yet</small>'}</span>
+      ${nextDeparture(p, home)}
+      ${p.why && p.why.length ? `<span class="why">${p.why.map(esc).join(' · ')}</span>` : ''}</button></li>`;
+  }).join('');
+  put(el, `<div class="wrap">
+    <p class="eyebrow">Arrivals · ${esc(home.iata || home.icao)}</p>
+    <h1>Every arrival, forecast at 100 NM</h1>
+    <p class="lede">When an aircraft crosses 100 NM inbound, the model forecasts the extra minutes it will need to reach the runway beyond an unimpeded approach, with a likely range, the chance it holds and the three inputs that moved the forecast most. It also forecasts when the same aircraft will take off from ${esc(home.iata || home.icao)} again. When it lands, the actual extra time appears next to the forecast, and when it takes off again, the actual departure time.</p>
+    <div class="grid g4">
+      <div class="tile"><div class="label">Feed</div><div class="fig sm">${esc(mode)}</div><div class="sub">${App.liveKind === 'none' && !App.replay ? 'press Connect live for real flights' : `${nf(preds.length)} forecast${preds.length === 1 ? '' : 's'} so far`}</div></div>
+      <div class="tile"><div class="label">Mean absolute error</div><div class="fig">${mae == null ? '–' : nf(mae, 2)}<small>min</small></div><div class="sub">${done.length ? `${nf(done.length)} landed arrival${done.length === 1 ? '' : 's'}` : 'waiting for the first landing'}${turnMae != null ? `; next take-off off by ${nf(turnMae, 0)} min on average (${nf(turned.length)})` : ''}</div></div>
+      <div class="tile"><div class="label">Actual inside the range</div><div class="fig">${cover == null ? '–' : nf(cover * 100)}<small>%</small></div><div class="sub">aim about 80%</div></div>
+      <div class="tile"><div class="label">Weather</div><div class="fig sm">${App.liveSource?.direct ? (App.metar?.length ? esc(App.metar[App.metar.length - 1].raw.split(' ').slice(1, 4).join(' ')) : 'not available') : 'from the feed'}</div><div class="sub">${App.liveSource?.direct ? 'latest Chennai METAR' : ''}</div></div>
+    </div>
+    ${noModel ? '<div class="banner">This build has no exported model (<code>hp export-model</code>), so live flights get no forecast.</div>' : ''}
+    ${warm ? '<div class="banner">Forecasts made in the first hour of a session use incomplete counts (landings and take-offs in the last hour, recent delays), so they are less accurate.</div>' : ''}
+    <section class="card" style="margin-top:14px">${preds.length ? `<ul class="list arrivals">${rows}</ul>` : `<p class="empty">${App.liveKind === 'none' && !App.replay ? 'No live feed. Press Connect live to forecast the flights flying now, or open a replay.' : 'No arrival has crossed 100 NM yet. Keep the page open.'}</p>`}</section>
+    <p class="note" style="margin-top:12px">Extra minutes are measured as EUROCONTROL does for the arrival sequencing area: time from 100 NM to touchdown minus the unimpeded time for the same entry direction, runway and aircraft size. In the browser, landings are detected from live positions every few seconds, so the actual time can differ by a few seconds from the recorded analysis.</p>
+  </div>`);
+}
+
+/** "Next departure from MAA: likely 23:40", then, once it took off, the actual time against the forecast. */
+function nextDeparture(p, home) {
+  if (p.dep == null) return '';
+  const code = esc(home.iata || home.icao);
+  if (p.dep_act != null) {
+    const off = Math.round((p.dep_act - p.dep) / 60);
+    return `<span class="dep">Took off from ${code} again at <b>${hm(p.dep_act)}</b>, forecast ${hm(p.dep)} (${off === 0 ? 'on time' : `${Math.abs(off)} min ${off > 0 ? 'later' : 'earlier'}`})</span>`;
+  }
+  if (p.dp != null && p.dp < 0.5) {
+    return `<span class="dep">Next departure from ${code}: probably not within 6 hours (${holdChance(p.dp)} chance), likely a longer stay</span>`;
+  }
+  const stay = p.tm != null ? `, about ${nf(p.tm)} min on the ground` : '';
+  return `<span class="dep">Next departure from ${code}: likely <b>${hm(p.dep)}</b>${stay}</span>`;
 }
 
 function scatter(rows) {
@@ -1049,6 +1330,8 @@ function loop(ts) {
   const T = nowT();
   $('#clock').textContent = `${hms(T)} ${F.zone}`;
   if (r) syncPlayer();
+  if (App.judge) judgeTick(T);
+  if (App.view === 'arrivals') { if (ts - lastPanelAt > 1000) { lastPanelAt = ts; renderArrivals(); } return; }
   if (['insights', 'model', 'about'].includes(App.view)) { if (ts - lastPanelAt > 2000) { lastPanelAt = ts; if (App.view === 'model') renderScoreboard(); } return; }
   const s = source();
   const live = !r && App.liveKind !== 'none';
@@ -1199,6 +1482,13 @@ async function boot() {
   $('#panel').addEventListener('click', onPanelClick);
   $('#page-insights').addEventListener('click', onPanelClick);
   $('#page-about').addEventListener('click', onPanelClick);
+  // a row on the arrivals board shows that aircraft on the map
+  $('#page-arrivals').addEventListener('click', e => {
+    const b = e.target.closest('[data-act="sel"]');
+    if (!b) return;
+    setView(App.replay ? 'replays' : 'live');
+    App.selected = selectByCallsign(b.dataset.c, b.dataset.i);
+  });
   $('#zin').addEventListener('click', () => App.map.zoomBy(1.6));
   $('#zout').addEventListener('click', () => App.map.zoomBy(1 / 1.6));
   $('#zfit').addEventListener('click', () => App.map.fit());
@@ -1224,6 +1514,9 @@ async function boot() {
   $('#pexit').addEventListener('click', () => closeReplay(true));
   $('#connect').addEventListener('click', () => (App.direct ? disconnectDirect() : connectDirect()));
   setConnectBtn('idle');
+  $('#judge').hidden = !App.meta.judge;
+  $('#judge').addEventListener('click', startJudge);
+  $('#judge-card').addEventListener('click', onJudgeClick);
   document.addEventListener('keydown', e => {
     if (e.target.matches('input, select, textarea')) return;
     if (e.key === ' ' && App.replay) { e.preventDefault(); $('#pp').click(); }

@@ -78,12 +78,14 @@
   </a>
   <nav class="tabs" role="tablist" aria-label="Sections">
     <button role="tab" data-view="live" aria-selected="true">Live</button>
+    <button role="tab" data-view="arrivals">Arrivals</button>
     <button role="tab" data-view="replays">Replays</button>
     <button role="tab" data-view="insights">Insights</button>
     <button role="tab" data-view="model">Model</button>
     <button role="tab" data-view="about">About</button>
   </nav>
   <div class="status">
+    <button id="judge" class="connect judge" type="button" hidden title="A guided two-minute replay of Diwali night with the forecasts on screen">&#9654; Judge mode</button>
     <button id="connect" class="connect" type="button" hidden aria-pressed="false">Connect live</button>
     <span id="pill" class="pill" title=""><i></i><b id="pill-text">Loading</b></span>
     <time id="clock" class="clock">--:--:--</time>
@@ -132,6 +134,7 @@
       <li><i class="k-oth"></i>Other</li>
       <li><i class="k-apt"></i>Airport</li>
     </ul>
+    <aside id="judge-card" class="judge-card" hidden aria-live="polite" aria-label="Judge mode"></aside>
     <div id="player" class="player" hidden>
       <button id="pp" class="pp" aria-label="Pause"><svg viewBox="0 0 20 20" aria-hidden="true"><path class="i-pause" d="M6 4h3v12H6zM11 4h3v12h-3z"/><path class="i-play" d="M6 4l10 6-10 6z"/></svg></button>
       <div class="scrub">
@@ -153,6 +156,7 @@
     <div id="panel-replays" class="pane" hidden></div>
   </aside>
 
+  <section id="page-arrivals" class="page" hidden></section>
   <section id="page-insights" class="page" hidden></section>
   <section id="page-model" class="page" hidden></section>
   <section id="page-about" class="page" hidden>
@@ -179,7 +183,7 @@
       <ul>
         <li>Coverage depends on volunteer receivers. Low-level traffic far from Chennai can drop out, and a short gap can hide a lap.</li>
         <li>Detections are rules on positions, not controller instructions. A wide orbit or vectoring can look like a hold, and a diversion is "suspected" until the aircraft lands elsewhere.</li>
-        <li>Weather is not in the model yet (the archive of METAR reports was not available when it was trained), so fog or storms show up only through traffic.</li>
+        <li>The Chennai weather report (METAR) is a model input, but in testing it added no accuracy: fog, smoke or storms mostly show up through traffic. Rare events are hard to forecast; the Diwali-night hold was a miss (Judge mode shows it).</li>
       </ul>
       <h2>Data</h2>
       <p id="about-attr"></p>
@@ -205,6 +209,7 @@
 
 <nav class="tabbar" aria-label="Sections">
   <button data-view="live" aria-current="page"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M4.9 4.9a10 10 0 0 0 0 14.2M19.1 4.9a10 10 0 0 1 0 14.2M7.8 7.8a6 6 0 0 0 0 8.4M16.2 7.8a6 6 0 0 1 0 8.4"/></svg>Live</button>
+  <button data-view="arrivals"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 20h18M5 15l14-4M14 6l5 5"/><path d="M7 8h.01M11 6h.01"/></svg>Arrivals</button>
   <button data-view="replays"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12a9 9 0 1 0 3-6.7"/><path d="M3 4v5h5"/><path d="M10 8.5v7l5.5-3.5z"/></svg>Replays</button>
   <button data-view="insights"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/></svg>Insights</button>
   <button data-view="model"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 17l5-5 4 4 8-9"/><path d="M15 7h5v5"/></svg>Model</button>

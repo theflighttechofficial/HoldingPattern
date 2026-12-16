@@ -10,10 +10,13 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - run: pip install -e ".[all]"
-      - run: pytest -q
+      # Node comes before pytest: the browser-model tests run site/js/predict.js under node.
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
+      - run: pip install -e ".[all]"
+      - run: pytest -q
       - name: Check website JavaScript syntax
-        run: for f in src/holdingpattern/web/static/js/*.js site/js/*.js api/live.js scripts/vercel-build.mjs scripts/update-static.mjs; do node --check "$f"; done
+        run: for f in src/holdingpattern/web/static/js/*.js site/js/*.js api/*.js scripts/*.mjs; do node --check "$f"; done
+      - name: Browser forecast matches Python on the whole test set
+        run: node scripts/check-model.mjs site/data/model-trees.json models/model-check.json

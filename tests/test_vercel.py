@@ -212,3 +212,34 @@ def test_browser_engine_attributes_to_nearest_airport(cfg, tmp_path):
     assert "VOMM" in out["airports"] and out["holds"] == 1 and out["mergedHolds"] == 1   # merging twice keeps one
     assert out["routes"] == 1 and out["route"]["rw"] == "07" and len(out["route"]["pts"]) >= 4
     assert out["state"]["arrivals_60m"] == 1 and out["perAirport"]["VOMM"]["l60"] == 1
+
+
+METAR_HARNESS = r"""
+const handler = require(process.argv[2]);
+const mk = () => { const r = { headers: {} }; r.setHeader = (k, v) => { r.headers[k] = v; };
+  r.status = c => { r.code = c; return r; }; r.json = b => { r.body = b; return r; }; return r; };
+(async () => {
+  const out = {};
+  let asked = null;
+  global.fetch = async url => { asked = url; return { ok: true, text: async () => JSON.stringify([
+    { obsTime: 1797300600, rawOb: 'METAR VOMM 151030Z 25010KT 6000 NSC 31/22 Q1010 NOSIG' },
+    { obsTime: 1797298800, rawOb: 'METAR VOMM 151000Z 24008KT 6000 NSC 31/22 Q1010 NOSIG' },
+    { obsTime: 'x', rawOb: 'broken' } ]) }; };
+  let r = mk(); await handler({}, r); out.ok = { code: r.code, cache: r.headers['Cache-Control'], body: r.body, asked };
+  global.fetch = async () => { throw new Error('down'); };
+  r = mk(); await handler({}, r); out.down = { code: r.code, cache: r.headers['Cache-Control'] };
+  console.log(JSON.stringify(out));
+})();
+"""
+
+
+def test_metar_function_returns_sorted_reports_and_caches(tmp_path):
+    script = tmp_path / "metar.cjs"
+    script.write_text(METAR_HARNESS)
+    run = subprocess.run([NODE, str(script), str(ROOT / "api" / "metar.js")], capture_output=True, text=True, timeout=60)
+    assert run.returncode == 0, run.stderr
+    out = json.loads(run.stdout)
+    assert out["ok"]["code"] == 200 and "s-maxage=600" in out["ok"]["cache"]
+    assert "ids=VOMM" in out["ok"]["asked"]
+    assert [o["ts"] for o in out["ok"]["body"]["obs"]] == [1797298800, 1797300600]    # oldest first, broken dropped
+    assert out["down"] == {"code": 502, "cache": "no-store"}

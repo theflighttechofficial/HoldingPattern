@@ -134,6 +134,16 @@ web:
   day_step_s: 30           # whole-day replays
   demo_day: "2026-11-30"   # static demo: day replayed at real speed, aligned to the viewer's clock
   repo_url: "https://github.com/theflighttechofficial/HoldingPattern" # shown on the About tab when set
+  # Judge mode (the button on the home view, or #judge): one featured replay played from `start` at `speed`, with
+  # the forecasts on screen; at `jump_at` it jumps to the `focus` flight's hold and follows it to the end.
+  # `weather` is shown with the hold (copied from the METARs of that night).
+  judge:
+    replay: diwali-diversion
+    start: "2026-11-08T22:00"
+    jump_at: "2026-11-08T22:08"
+    speed: 30
+    focus: IGO2002
+    weather: "From 22:00 the airport reported 600 m visibility in smoke and mist (METAR VOMM 081630Z)."
   # Curated replays (local airport time), picked from the November 2026 backfill.
   featured:
     - id: diwali-diversion

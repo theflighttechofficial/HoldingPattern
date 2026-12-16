@@ -30,6 +30,11 @@ class DuckDBStore:
             cols = ", ".join(f"{c} {DUCK_TYPES[t]}" for c, t in schema)
             key = f", PRIMARY KEY ({pk})" if pk else ""
             self.con.execute(f"CREATE TABLE IF NOT EXISTS {table} ({cols}{key})")
+            # files made by an older version get the columns added since (new columns are nullable)
+            have = {r[0] for r in self.con.execute(f"DESCRIBE {table}").fetchall()}
+            for c, t in schema:
+                if c not in have:
+                    self.con.execute(f"ALTER TABLE {table} ADD COLUMN {c} {DUCK_TYPES[t]}")
 
     def write(self, table: str, df: pd.DataFrame | None) -> int:
         if df is None or df.empty:

@@ -23,6 +23,20 @@ STATIC = HERE / "static"
 BASEMAP = HERE.parent / "report" / "basemap.json"
 
 
+def missing_featured_days(cfg: Config, data: HistoryData) -> dict[str, list[str]]:
+    """Featured replays whose raw trace days (UTC) are not in the backfill folder: id -> missing days."""
+    from .replays import available_days, local_window
+
+    have = set(available_days(data.raw_dir))
+    out = {}
+    for f in cfg.get("web", {}).get("featured", []):
+        a, b = local_window(cfg, f["start"], f["end"])
+        need = sorted({f"{dt.datetime.fromtimestamp(t, dt.timezone.utc):%Y-%m-%d}" for t in (a, b)})
+        if [d for d in need if d not in have]:
+            out[f["id"]] = [d for d in need if d not in have]
+    return out
+
+
 def _write(path: Path, doc) -> int:
     path.parent.mkdir(parents=True, exist_ok=True)
     text = json.dumps(jsonable(doc), separators=(",", ":"))
@@ -36,6 +50,12 @@ def export_site(cfg: Config, out_dir: str | Path, data: HistoryData, demo_day: s
     if live_url and not live_url.startswith(("https://", "http://localhost", "http://127.0.0.1")):
         raise ValueError("live_url must be https:// (browsers block an http feed on an https site)")
     out = Path(out_dir)
+    missing = missing_featured_days(cfg, data)
+    if missing:
+        # the build replaces the whole folder, so a featured replay without its traces would lose its aircraft
+        raise ValueError("raw traces missing for featured replays: "
+                         + "; ".join(f"{fid} needs {', '.join(ds)}" for fid, ds in missing.items())
+                         + f". Run hp backfill --date <day> for each first (raw folder: {data.raw_dir}).")
     if out.exists():
         shutil.rmtree(out)
     shutil.copytree(STATIC, out)
@@ -56,6 +76,11 @@ def export_site(cfg: Config, out_dir: str | Path, data: HistoryData, demo_day: s
     sizes["meta"] = _write(out / "data" / "meta.json", meta)
     sizes["summary"] = _write(out / "data" / "summary.json", data.summary())
     sizes["model"] = _write(out / "data" / "model.json", data.model())
+    # the trees themselves, so "Connect live" can forecast in the browser (loaded only when connecting)
+    if (data.model_dir / "asma_model.joblib").exists():
+        from ..ml.export import export_model
+
+        sizes["model-trees"] = export_model(data.model_dir, out / "data" / "model-trees.json", None, cfg)["model_bytes"]
     progress(f"meta, summary and model written ({time.time() - t0:.0f}s)")
 
     for f in meta["featured"]:

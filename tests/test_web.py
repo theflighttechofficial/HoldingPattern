@@ -43,7 +43,8 @@ def synthetic(cfg, tmp_path_factory):
     store.write("events", events)
     store.con.close()
     raw = tmp / "raw"
-    for day in ("2026-11-08", DAY):          # a local day spans two UTC days
+    # a local day spans two UTC days; the other days are those of the featured replays (config/maa.yaml)
+    for day in ("2026-11-08", DAY, "2026-11-10", "2026-11-14", "2026-11-24", "2026-11-30"):
         (raw / day).mkdir(parents=True)
         (raw / day / "_stats.json").write_text("{}")
     return {"pos": pos, "flights": flights, "events": events, "db": db, "raw": raw, "tmp": tmp}
@@ -154,3 +155,20 @@ def test_api_and_static_export(cfg, synthetic, fake_positions, tmp_path):
     assert chunk["end"] - chunk["start"] == 3600
     assert res["bytes"] > 0
     assert isinstance(pd.Timestamp(conf["generated"]), pd.Timestamp)
+    meta = json.loads((site / "data" / "meta.json").read_text())
+    assert meta["judge"]["replay"] == "diwali-diversion" and meta["judge"]["focus"] == "IGO2002"
+    assert meta["judge"]["jump_at"] - meta["judge"]["start"] == 480 and meta["judge"]["speed"] == 30
+
+
+def test_export_refuses_to_drop_featured_replays(cfg, synthetic, tmp_path):
+    """The build replaces the site folder: without a featured replay's traces it would lose its aircraft."""
+    raw = tmp_path / "raw"
+    (raw / DAY).mkdir(parents=True)
+    (raw / DAY / "_stats.json").write_text("{}")
+    data = HistoryData(cfg, db_path=synthetic["db"], raw_dir=raw, model_dir=tmp_path / "no-model",
+                       cache_dir=tmp_path / "cache")
+    (tmp_path / "site").mkdir()
+    (tmp_path / "site" / "keep.txt").write_text("x")
+    with pytest.raises(ValueError, match="diwali-diversion needs 2026-11-08"):
+        export_site(cfg, tmp_path / "site", data, progress=lambda *_: None)
+    assert (tmp_path / "site" / "keep.txt").exists()

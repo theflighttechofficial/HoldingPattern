@@ -72,3 +72,17 @@ def test_stream_processor_matches_batch(cfg, tmp_path):
     state = store.read("airport_state")
     assert not state.empty and state["holding_now"].max() >= 1
     assert not store.read("positions").empty
+
+
+def test_live_counts_leave_out_the_arrival_being_forecast(cfg, tmp_path):
+    """Training subtracts the flight itself from its traffic counts; the live snapshot must do the same."""
+    store = DuckDBStore(tmp_path / "x.duckdb")
+    proc = StreamProcessor(cfg, store)
+    ap = cfg.airport_obj
+    for k, icao in enumerate(["800001", "800002", "800003"]):
+        proc._ingest({"icao": icao, "callsign": f"IGO{k}00", "ts": 1000.0 + k, "lat": ap.lat + 0.5, "lon": ap.lon,
+                      "alt_baro": 9000, "gs": 250, "track": 180, "vrate": -800})
+        proc.inbound[icao] = 1000.0
+    full, own = proc.snapshot(1003.0), proc.snapshot(1003.0, exclude="800002")
+    assert full["airborne_100nm"] == 3 and own["airborne_100nm"] == 2
+    assert full["inbound_100nm"] == 3 and own["inbound_100nm"] == 2

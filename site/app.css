@@ -98,7 +98,7 @@ main.pageview .mapwrap, main.pageview .panel { display: none; }
   main.pageview { grid-template-rows: minmax(0, 1fr); }
   .panel { border-left: 0; border-top: 1px solid var(--border); padding: 12px 12px 24px; }
   .page { padding: 20px 14px 36px; }
-  .tabbar { display: grid; grid-template-columns: repeat(5, 1fr); background: var(--surface); border-top: 1px solid var(--border);
+  .tabbar { display: grid; grid-template-columns: repeat(6, 1fr); background: var(--surface); border-top: 1px solid var(--border);
     padding-bottom: env(safe-area-inset-bottom); z-index: 5; }
   .tabbar button { border: 0; background: none; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 3px;
     font-size: 11px; font-weight: 600; color: var(--ink-2); padding: 6px 0; }
@@ -200,6 +200,8 @@ button.row:hover { background: var(--surface-2); }
 .spark line { stroke: var(--ink-2); stroke-width: 1; stroke-dasharray: 2 3; }
 .spark-x { display: flex; justify-content: space-between; font-size: 11px; color: var(--ink-2); margin-top: 2px; font-variant-numeric: tabular-nums; }
 .pred { margin-top: 8px; font-size: 13.5px; }
+.row .why { margin-top: 4px; font-size: 12px; line-height: 1.35; color: var(--ink-2); white-space: normal; }
+.row .side small { font-size: 11.5px; color: var(--ink-2); font-weight: 500; }
 
 /* featured replays and days */
 .feat { display: block; width: 100%; text-align: left; border: 1px solid var(--border); background: var(--surface); border-radius: 14px; padding: 12px 14px; }
@@ -394,3 +396,44 @@ svg.plan .north { fill: var(--ink); }
 
 /* visible to screen readers and crawlers, not drawn */
 .sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
+
+/* arrivals board: one card row per forecast arrival, columns on wide screens, stacked on phones */
+.list.arrivals .row { display: grid; grid-template-columns: minmax(130px, 1.3fr) minmax(90px, .8fr) minmax(110px, 1fr) minmax(110px, 1fr) minmax(120px, 1fr); gap: 4px 14px; align-items: start; text-align: left; }
+.list.arrivals .row small { color: var(--ink-2); font-size: 12px; }
+.list.arrivals .who b { margin-right: 6px; }
+.list.arrivals .who small { display: block; margin-top: 2px; }
+.list.arrivals .fc b, .list.arrivals .hc b, .list.arrivals .act b { font-size: 15px; }
+.list.arrivals .dep { grid-column: 1 / -1; font-size: 13px; line-height: 1.35; }
+.list.arrivals .why { grid-column: 1 / -1; font-size: 12px; color: var(--ink-2); line-height: 1.35; }
+.list.arrivals .landed .act b { color: var(--s1); }
+.tile .fig.sm { font-size: 15px; line-height: 1.3; font-weight: 600; }
+@media (max-width: 720px) {
+  .list.arrivals .row { grid-template-columns: 1fr 1fr; }
+  .list.arrivals .who { grid-column: 1 / -1; }
+}
+
+/* judge mode: the guided replay's caption card over the map */
+.connect.judge { background: var(--s2); }
+.judge-card { position: absolute; right: 58px; bottom: 70px; width: min(420px, calc(100% - 80px)); max-height: calc(100% - 140px); overflow: auto;
+  z-index: 5; padding: 12px 14px; background: color-mix(in srgb, var(--surface) 96%, transparent); border: 1px solid var(--border);
+  border-radius: 12px; box-shadow: var(--shadow); backdrop-filter: blur(6px); font-size: 14px; line-height: 1.45; }
+.judge-card p { margin: 6px 0 0; }
+.judge-card .jhead { display: flex; align-items: center; gap: 10px; }
+.judge-card .jhead b { color: var(--s2); text-transform: uppercase; letter-spacing: .06em; font-size: 12px; }
+.judge-card .jdots { display: flex; gap: 4px; flex: 1; }
+.judge-card .jdots i { width: 18px; height: 4px; border-radius: 2px; background: var(--muted); }
+.judge-card .jdots i.on { background: var(--s2); }
+.judge-card .jx { border: 0; background: none; color: var(--ink-2); font-size: 22px; line-height: 1; padding: 0 2px; cursor: pointer; }
+.judge-card .jsub { margin-top: 10px; font-size: 12px; color: var(--ink-2); text-transform: uppercase; letter-spacing: .05em; }
+.judge-card .jlist { list-style: none; margin: 4px 0 0; padding: 0; }
+.judge-card .jlist li { display: grid; grid-template-columns: .9fr 1.9fr 1.1fr .9fr; gap: 6px; white-space: nowrap; padding: 4px 0; border-top: 1px solid var(--border); font-size: 13px; }
+.judge-card .jlist li.me { color: var(--s2); }
+.judge-card .jlist small { color: var(--ink-2); }
+.judge-card .jbtns { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
+@media (max-width: 899px) {
+  /* phones: the caption only, low over the map (the forecasts are in the list under the map) */
+  .judge-card { left: 6px; right: 6px; top: auto; bottom: 62px; width: auto; max-height: 45%; padding: 8px 11px; font-size: 12.5px; line-height: 1.4; }
+  .judge-card .jsub, .judge-card .jlist { display: none; }
+  .mapwrap:has(.judge-card:not([hidden])) .map-legend { display: none; }
+}
+@media (max-width: 480px) { .connect.judge { padding: 5px 9px; } }

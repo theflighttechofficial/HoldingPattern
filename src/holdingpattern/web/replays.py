@@ -202,6 +202,7 @@ def predictions_for_window(cfg: Config, flights: pd.DataFrame, events: pd.DataFr
     model in ``model_dir/eval`` when present so the demo shows out-of-sample predictions)."""
     from ..ml.features import build_training_frame
     from ..ml.predict import Predictor
+    from ..ml.turnaround import pair_turnarounds
 
     path = Path(model_dir) / "eval" / "asma_model.joblib"
     if not path.exists():
@@ -209,19 +210,38 @@ def predictions_for_window(cfg: Config, flights: pd.DataFrame, events: pd.DataFr
     if not path.exists() or flights.empty:
         return []
     pred = Predictor(path)
-    data = build_training_frame(flights, events, metar if metar is not None and not metar.empty else None, cfg)
+    # arrivals that diverted are forecast too, at their 100 NM crossing, as the live processor does
+    data = build_training_frame(flights, events, metar if metar is not None and not metar.empty else None, cfg,
+                                include_diversions=True)
     data = data[(data["asma100_entry_ts"] >= start_ts) & (data["asma100_entry_ts"] < end_ts)]
     if data.empty:
         return []
-    x = data.reindex(columns=pred.features).astype(float)
-    p_add = pred.reg.predict(x)
-    p_hold = pred.clf.predict_proba(x)[:, 1] if pred.clf is not None else [None] * len(data)
+    fc = pred.predict_frame(data, typecodes=data["typecode"].tolist(), with_reasons=True)
+    tf = pred.turnaround_frame(data, fc["p50"].to_numpy(), cfg["airport"]["timezone"])
+    pairs = pair_turnarounds(flights).set_index("flight_id")["takeoff_ts"]
+
+    def num(v, nd):
+        return None if v is None or pd.isna(v) else round(float(v), nd)
+
     out = []
-    for (_, row), a, h in zip(data.iterrows(), p_add, p_hold):
-        out.append({"c": row["callsign"], "a": row["airline"], "ts": float(row["asma100_entry_ts"]),
-                    "land": float(row["landing_ts"]), "pred": round(float(a), 1),
-                    "prob": None if h is None else round(float(h), 2),
+    for (_, row), (_, f) in zip(data.iterrows(), fc.iterrows()):
+        out.append({"c": row["callsign"], "a": row["airline"], "t": row["typecode"] if isinstance(row["typecode"], str) else None,
+                    "ts": float(row["asma100_entry_ts"]), "land": num(row["landing_ts"], 3), "pred": num(f["p50"], 1),
+                    "prob": num(f["hold_prob"], 2), "lo": num(f["p10"], 1), "hi": num(f["p90"], 1),
+                    "hm": num(f["exp_hold_min"], 1), "fuel": num(f["exp_fuel_kg"], 0), "co2": num(f["exp_co2_kg"], 0),
+                    "why": [r["text"] for r in f["reasons"]],
                     "actual": None if pd.isna(row["asma100_add_min"]) else round(float(row["asma100_add_min"]), 1)})
+        # next take-off from here: forecast, chance within 6 h, minutes on the ground, and what happened
+        tr = tf.loc[row.name] if tf is not None else None
+        out[-1] |= {"dep": num(tr["next_takeoff_ts"], 0) if tr is not None else None,
+                    "dp": num(tr["depart_prob"], 2) if tr is not None else None,
+                    "tm": num(tr["turn_min"], 0) if tr is not None else None,
+                    "dep_act": num(pairs.get(row["flight_id"]), 0)}
+        if row.get("kind") == "diversion":
+            # no landing here: the diversion (and its time) instead of the actual extra minutes
+            out[-1] |= {"div": row["diverted_to"] if isinstance(row["diverted_to"], str) else "?",
+                        "held_min": num(row["hold_min"], 1),
+                        "dep": None, "dp": None, "tm": None}
     return out
 
 

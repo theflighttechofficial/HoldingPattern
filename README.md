@@ -65,8 +65,10 @@ what to do with that.
 | **Approach chart.** Extended centrelines with a tick every mile, the runway in use (live or last recorded), aircraft on final, nearby VOR/NDB/DME with frequencies, and a 3° glide-path table. | **Navaids and waypoints.** Radio navaids within 60 NM with frequency and bearing, plus entry gates derived from where recorded arrivals crossed 40 NM. |
 | ![Bengaluru airport panel showing static data: last recorded traffic counts and the arrivals that were coming in](docs/screenshots/airport-panel.png) | ![Replay of the Diwali-night diversion: a five-lap hold west of Chennai](docs/screenshots/replay-diwali.png) |
 | **Any Indian airport.** Bengaluru, not connected: the last recorded picture with its age, and who was coming in (airline, flight number, type, distance). Live when connected. | **Replays.** The Diwali-night diversion: IGO2002 holds five laps at 11,000 ft, then turns for Bengaluru. |
+| ![Arrivals board during the Diwali replay: each arrival with its forecast extra minutes, likely range, chance of holding, the inputs that moved it and its next departure from MAA](docs/screenshots/arrivals-board.png) | ![Judge mode: IGO2002 starts holding 45 NM west of Chennai while a caption explains what the forecast said and what the weather was](docs/screenshots/judge-mode.png) |
+| **Arrivals board.** Every arrival forecast at 100 NM: extra minutes, likely range, chance of holding, the three inputs that moved it and the next departure from MAA, scored against the actual landing and take-off. | **Judge mode.** One click replays Diwali night at 30x and walks through the IGO2002 hold with captions: what the forecast said at 100 NM, the weather, the hold and the diversion. |
 
-<p align="center"><img src="docs/screenshots/mobile.png" alt="HoldingPattern on a phone: map above, airport panel below, tab bar at the bottom" width="300"></p>
+<p align="center"><img src="docs/screenshots/mobile.png" alt="HoldingPattern on a phone: map above, airport panel below, tab bar at the bottom" width="300"> <img src="docs/screenshots/arrivals-phone.png" alt="The Arrivals board on a phone: forecast, likely range, chance of holding and next departure for each arrival" width="300"></p>
 
 ## The India explorer
 
@@ -208,9 +210,11 @@ hp run-local --source adsblol
 
 | View | What it shows |
 |---|---|
+| **Judge mode** | The orange button in the header (or `#judge` in the address). Replays Diwali night, 8 November 2026, from 22:00 IST at 30x with the Arrivals board's forecasts on screen, then jumps to IGO2002's hold and follows it with captions built from the data: where and how high it holds, what the model forecast when the flight crossed 100 NM (it missed this one), the METAR, how long it held, the fuel and the diversion to Bengaluru. It ends with links to the Arrivals board and the Model page. The replay, start time, jump time, speed and flight are set under `web.judge` in `config/maa.yaml`. |
 | **Live** | A world map with every Indian airport, a search box, and the airport panel for the airport in focus (live or static, see [The India explorer](#the-india-explorer)). For Chennai: every commercial aircraft within 130 NM on a canvas map, coloured by phase (arriving, departing, holding, other), with trails, a live feed of landings, take-offs, holds, go-arounds and diversions, the airport state (arrivals and departures in the last hour, runway in use, median extra arrival time) and the model's prediction for each arrival as it crosses 100 NM, scored when it lands. Tap an aircraft for altitude, speed, track, vertical rate and its altitude profile. |
+| **Arrivals** | After **Connect live**: every MAA arrival as it crosses 100 NM, with callsign, airline, type, distance now, the forecast extra minutes and its likely range, the chance of holding, the three inputs that moved the forecast most and when the aircraft will take off from MAA again. When the aircraft lands, the actual extra time and the error appear (and the actual departure when it leaves), and the tiles keep a running mean absolute error and the share of actuals inside the range. Works on a phone. |
 | **Replays** | Six curated incidents from November 2026 (the Diwali-night diversion, the afternoon holding waves, go-arounds) and any recorded day, with play, pause, 1–300× speed, a timeline marked with every hold, go-around and diversion, and "jump to" for each event. |
-| **Insights** | The month in numbers and charts (holding minutes per day, extra arrival time by day and hour, holding by airline, the map of every hold), with a replay button on every hold, go-around and diversion. |
+| **Insights** | The month in numbers and charts (holding minutes per day, extra arrival time by day and hour, holding by airline, turnaround per airline, the map of every hold), with a replay button on every hold, go-around and diversion. |
 | **Model** | Error against baselines, what drives the prediction, predicted against actual for every test arrival, and a live scoreboard. |
 
 ```bash
@@ -237,6 +241,12 @@ default (insights, model, every replay, a recorded day on the clock, static data
 ADS-B snapshot per call: `?lat=&lon=&r=` for the focused airport, cached 4 s at the CDN, or `?tile=0..14` for the
 India sweep, cached 20 s) and runs the detectors in the browser (`site/js/engine.js`), so nothing runs while nobody
 is connected.
+The forecast runs in the browser too. `hp export-model` writes every tree of the trained models (median, 10th and
+90th percentile, hold chance, hold minutes and the LightGBM twin used for the reasons) to
+`site/data/model-trees.json`, and `site/js/predict.js` evaluates them on the same features the Python processor
+computes, with the Chennai METAR from the deployment's `/api/metar` function (cached 10 minutes at the CDN).
+`node scripts/check-model.mjs` scores every test arrival in both languages and fails if any forecast differs by
+0.01 min or more; CI runs it on the committed model.
 Details and local runs, including Windows: [docs/DEPLOY.md](docs/DEPLOY.md). Replaying recorded days uses the
 model trained only on 1–23 November, so predictions on later days are out-of-sample.
 
@@ -288,8 +298,55 @@ train, last 25% to test) so the model is never scored on days it has seen.
   only on data before 23 Nov gives 2.83 min mean absolute error on 296 live predictions, against 3.15 min for the
   constant baseline. The live processor starts cold and uses descending traffic as its inbound count, hence the gap
   to the batch figure.
-* Weather was not used in this run (the METAR APIs were unreachable from the build environment); `hp metar-history`
-  adds wind, visibility, rain, thunderstorm and haze features.
+* `hp metar-history` loads the Chennai METAR archive, which adds wind, crosswind, visibility, ceiling, rain,
+  thunderstorm and haze or smoke as inputs. In the trial below they did not help (see the table).
+
+### Results at a glance
+
+Trial run on November 2026 only, scored out of sample. The October and December traces are still being downloaded;
+this table will be refreshed after the final retrain on all three months. Full figures are in `models/metrics.json`.
+
+| What | How it is scored | Model | Baseline |
+|---|---|---|---|
+| Extra arrival time, test week 23–30 Nov | MAE, 1,441 arrivals | **2.45 min** | 2.87 min (median for the hour of day) |
+| Extra arrival time, rolling 4 weeks | MAE, 5,211 arrivals, retrained before each week | **2.53 min** (12.7% better), better in each of the 4 weeks | 2.89 min (median for the hour of day) |
+| Likely range (p10 to p90) | share of actual values inside, aim 75–85% | **80.9%**, 8.0 min wide on average | |
+| Chance of holding | ROC AUC and Brier score, 56 holds in 3,879 arrivals | **0.73** and 0.0136 | Brier 0.0143 for the base rate (5% skill) |
+| Expected holding minutes | MAE | **0.18 min** | 0.27 min (mean) |
+| Weather inputs (METAR) | MAE with and without them, rolling 4 weeks | 2.527 min with, 2.520 min without: **no gain** | |
+| Wet hours (rain or thunderstorm) | MAE, 1,137 arrivals | **2.87 min** | 3.34 min (hour of day) |
+| Dry hours | MAE, 4,074 arrivals | **2.43 min** | 2.77 min (hour of day) |
+| Turnaround (minutes on the ground) | MAE, 1,266 turnarounds | **21.8 min** | 26.9 min (median per airline and type) |
+| Next take-off, forecast at 100 NM | MAE | **22.0 min** | 27.1 min |
+| Takes off again within 6 hours | ROC AUC and Brier score | **0.93** and 0.054 | |
+
+The model is weakest where it matters most: holds are rare (under 2% of arrivals), and the month's only diversion,
+on Diwali night, was a miss. At 100 NM IGO2002 was given +2.1 minutes and under 1% chance of holding; it then held
+for 41 minutes and diverted. Judge mode shows this miss on purpose.
+
+### Turnaround: when will it take off again?
+
+Every landing is paired with the same airframe's next take-off from Chennai, matched by its ICAO transponder
+address, when that take-off comes within 6 hours and before the aircraft lands again. On November 2026, 88.4% of
+5,782 landings pair (median 75 minutes on the ground; most of the rest are night stops). `hp train` writes 50
+random pairs to `models/turnaround_spot_check.csv` with local times, for checking by hand.
+
+At 100 NM, together with the delay forecast, a second model forecasts the minutes on the ground from the forecast
+extra minutes, the airline (callsign prefix), aircraft type, wake class and the local time and weekday of the
+expected landing, and a classifier gives the chance the aircraft takes off again within 6 hours. The expected
+landing (100 NM time + unimpeded time + forecast extra minutes) plus the time on the ground is the next take-off
+shown on the Arrivals board ("Next departure from MAA: likely 23:40"); it is scored when the aircraft takes off.
+
+| Test period: 23–30 Nov (1,266 turnarounds), trial on November only | Mean absolute error |
+|---|---|
+| Median turnaround per airline and type | 26.9 min |
+| **Turnaround model** | **21.8 min (19% better)** |
+| Next take-off forecast at 100 NM, model vs medians | 22.0 vs 27.1 min |
+| Takes off again within 6 hours (ROC AUC) | 0.93 |
+
+Trailing medians of recent turnarounds (same airline and type over 7 days, the airport over 3 hours) were tried
+as extra inputs and made the error slightly worse (22.2 min), so they are reported in `metrics.json` but not used.
+The Insights page lists turnaround per airline and type.
 
 ## Repository layout
 
@@ -306,6 +363,7 @@ src/holdingpattern/
   processing/kpi.py           unimpeded references and additional ASMA time
   enrich/fuel.py, metar.py    OpenAP fuel/CO2, METAR decoder + fetchers
   ml/                         features (shared by training and live), training, inference
+  ml/turnaround.py            landing -> next take-off pairing and the turnaround forecast
   storage/                    shared schema, DuckDB and ClickHouse stores
   report/                     server-side SVG charts + Jinja template for the HTML report
   web/hub.py                  live hub: runs the stream processor on a source, builds ticks and the feed
@@ -343,7 +401,11 @@ The website tests check the replay encoding against a Python twin of the browser
 through the live hub, call every API endpoint and build the static site. With Node.js installed they also run the
 Vercel function (filters, fallback, India tiles, focus points), the build script, and the browser engine on the
 synthetic arrival, both for Chennai alone and with a list of airports (hold and landing attributed to the nearest
-airport, snapshot and store merge).
+airport, snapshot and store merge), the METAR function, the browser forecast against Python on a trained model
+(forecasts, SHAP contributions, reason sentences, METAR decoding, turnaround), and the browser engine forecasting
+an arrival at 100 NM, scoring it when it lands and scoring its turnaround when it takes off again. The turnaround
+tests fly synthetic aircraft through the real analysis (a 70 minute turnaround, a 7 hour stay, an aircraft that lands
+twice before leaving, another airframe taking off in between) and check the pairing.
 The ClickHouse DDL and every Grafana query were also run against an embedded ClickHouse engine (chDB).
 
 ## Data, licences and responsible use
