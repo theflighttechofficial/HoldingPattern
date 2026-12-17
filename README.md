@@ -248,7 +248,7 @@ computes, with the Chennai METAR from the deployment's `/api/metar` function (ca
 `node scripts/check-model.mjs` scores every test arrival in both languages and fails if any forecast differs by
 0.01 min or more; CI runs it on the committed model.
 Details and local runs, including Windows: [docs/DEPLOY.md](docs/DEPLOY.md). Replaying recorded days uses the
-model trained only on 1–23 November, so predictions on later days are out-of-sample.
+model trained only on 21 October to 2 December, so predictions on later days are out-of-sample.
 
 Reference layers for the India explorer are built by `python scripts/make_india_data.py` (OurAirports airports,
 runways and navaids; Natural Earth land at 1:110m and 1:50m) into `src/holdingpattern/web/static/data/`, and the
@@ -286,49 +286,55 @@ already inbound, aircraft holding right now, landings and departures in the last
 wake class, local time, and METAR weather when loaded. Training uses a time-based split (first 75% of the period to
 train, last 25% to test) so the model is never scored on days it has seen.
 
-| Test period: 23–30 Nov (1,441 arrivals) | Mean absolute error |
-|---|---|
-| Training median (best constant) | 3.04 min |
-| Median for the hour of day | 2.87 min |
-| **HoldingPattern model** (gradient boosting) | **2.44 min (15% better)** |
+The model is trained on 21 October to 15 December 2026 (10,870 arrivals; the archive's days are UTC days, so the
+last one ends at 05:30 IST on 16 December, and the periods below are in IST). Before 21 October the volunteer receivers
+missed most low-level traffic near Chennai: fewer than half of each day's landings and take-offs were detected,
+which makes the traffic counts wrong, so `model.data_start` in `config/maa.yaml` leaves those days out.
 
-* The number of arrivals already inbound is by far the strongest input, followed by time of day and entry direction.
-* Hold probability: ROC AUC 0.78 on the test week (22 holding arrivals).
-* **The live path, scored out of sample:** replaying 29–30 Nov through the stream processor with the model trained
-  only on data before 23 Nov gives 2.83 min mean absolute error on 296 live predictions, against 3.15 min for the
-  constant baseline. The live processor starts cold and uses descending traffic as its inbound count, hence the gap
-  to the batch figure.
-* `hp metar-history` loads the Chennai METAR archive, which adds wind, crosswind, visibility, ceiling, rain,
-  thunderstorm and haze or smoke as inputs. In the trial below they did not help (see the table).
+| Test period: 2–16 Dec (2,718 arrivals) | Mean absolute error |
+|---|---|
+| Training median (best constant) | 3.02 min |
+| Median for the hour of day | 2.77 min |
+| **HoldingPattern model** (gradient boosting) | **2.32 min (16% better)** |
+
+* The number of arrivals already inbound is by far the strongest input, followed by aircraft within 40 NM, time of
+  day and the recent extra minutes.
+* Hold probability: ROC AUC 0.87 on the test period (28 holding arrivals).
+* **The live path, scored out of sample** (an earlier model, trained on 1–23 November): replaying 29–30 Nov through
+  the stream processor gave 2.83 min mean absolute error on 296 live predictions, against 3.15 min for the constant
+  baseline. The live processor starts cold and uses descending traffic as its inbound count, hence the gap to the
+  batch figure.
+* `hp metar-history` loads the Chennai METAR archive, which adds wind, gusts, crosswind, visibility, ceiling, rain,
+  thunderstorm and haze or smoke as inputs. They barely help (see the table).
 
 ### Results at a glance
 
-Trial run on November 2026 only, scored out of sample. The October and December traces are still being downloaded;
-this table will be refreshed after the final retrain on all three months. Full figures are in `models/metrics.json`.
+Trained on 21 October to 15 December 2026, every figure scored out of sample. Full figures are in
+`models/metrics.json`.
 
 | What | How it is scored | Model | Baseline |
 |---|---|---|---|
-| Extra arrival time, test week 23–30 Nov | MAE, 1,441 arrivals | **2.45 min** | 2.87 min (median for the hour of day) |
-| Extra arrival time, rolling 4 weeks | MAE, 5,211 arrivals, retrained before each week | **2.53 min** (12.7% better), better in each of the 4 weeks | 2.89 min (median for the hour of day) |
-| Likely range (p10 to p90) | share of actual values inside, aim 75–85% | **80.9%**, 8.0 min wide on average | |
-| Chance of holding | ROC AUC and Brier score, 56 holds in 3,879 arrivals | **0.73** and 0.0136 | Brier 0.0143 for the base rate (5% skill) |
-| Expected holding minutes | MAE | **0.18 min** | 0.27 min (mean) |
-| Weather inputs (METAR) | MAE with and without them, rolling 4 weeks | 2.527 min with, 2.520 min without: **no gain** | |
-| Wet hours (rain or thunderstorm) | MAE, 1,137 arrivals | **2.87 min** | 3.34 min (hour of day) |
-| Dry hours | MAE, 4,074 arrivals | **2.43 min** | 2.77 min (hour of day) |
-| Turnaround (minutes on the ground) | MAE, 1,266 turnarounds | **21.8 min** | 26.9 min (median per airline and type) |
-| Next take-off, forecast at 100 NM | MAE | **22.0 min** | 27.1 min |
-| Takes off again within 6 hours | ROC AUC and Brier score | **0.93** and 0.054 | |
+| Extra arrival time, test period 2–16 Dec | MAE, 2,718 arrivals | **2.32 min** (16.3% better) | 2.77 min (median for the hour of day) |
+| Extra arrival time, rolling 4 weeks (19 Nov to 16 Dec) | MAE, 5,298 arrivals, retrained before each week | **2.31 min** (16.2% better), better in each of the 4 weeks | 2.75 min (median for the hour of day) |
+| Likely range (p10 to p90) | share of actual values inside, aim 75–85% | **79.1%**, 7.3 min wide on average | |
+| Chance of holding | ROC AUC and Brier score, rolling 4 weeks, 67 holds in 5,298 arrivals | **0.84** and 0.0110 | Brier 0.0125 for the base rate (12% skill) |
+| Expected holding minutes | MAE, rolling 4 weeks | **0.16 min** | 0.22 min (mean) |
+| Weather inputs (METAR) | MAE with and without them, rolling 4 weeks | 2.309 min with, 2.315 min without: **0.006 min gain** | |
+| Wet hours (rain or thunderstorm) | MAE, 613 arrivals | **2.63 min** | 3.17 min (hour of day) |
+| Dry hours | MAE, 4,685 arrivals | **2.27 min** | 2.70 min (hour of day) |
+| Turnaround (minutes on the ground) | MAE, 2,408 turnarounds | **22.3 min** (16% better) | 26.7 min (median per airline and type) |
+| Next take-off, forecast at 100 NM | MAE | **22.4 min** | 27.0 min |
+| Takes off again within 6 hours | ROC AUC and Brier score | **0.94** and 0.049 | |
 
-The model is weakest where it matters most: holds are rare (under 2% of arrivals), and the month's only diversion,
-on Diwali night, was a miss. At 100 NM IGO2002 was given +2.1 minutes and under 1% chance of holding; it then held
-for 41 minutes and diverted. Judge mode shows this miss on purpose.
+The model is weakest where it matters most: holds are rare (about 1% of arrivals), and November's only diversion,
+on Diwali night, is a miss. Even this model, which saw that night in training, gives IGO2002 +3.2 minutes and under
+1% chance of holding at 100 NM; it then held for 41 minutes and diverted. Judge mode shows this miss on purpose.
 
 ### Turnaround: when will it take off again?
 
 Every landing is paired with the same airframe's next take-off from Chennai, matched by its ICAO transponder
-address, when that take-off comes within 6 hours and before the aircraft lands again. On November 2026, 88.4% of
-5,782 landings pair (median 75 minutes on the ground; most of the rest are night stops). `hp train` writes 50
+address, when that take-off comes within 6 hours and before the aircraft lands again. From 21 October to 15 December
+2026, 88.6% of 10,907 landings pair (median 75 minutes on the ground; most of the rest are night stops). `hp train` writes 50
 random pairs to `models/turnaround_spot_check.csv` with local times, for checking by hand.
 
 At 100 NM, together with the delay forecast, a second model forecasts the minutes on the ground from the forecast
@@ -337,15 +343,15 @@ expected landing, and a classifier gives the chance the aircraft takes off again
 landing (100 NM time + unimpeded time + forecast extra minutes) plus the time on the ground is the next take-off
 shown on the Arrivals board ("Next departure from MAA: likely 23:40"); it is scored when the aircraft takes off.
 
-| Test period: 23–30 Nov (1,266 turnarounds), trial on November only | Mean absolute error |
+| Test period: 2–16 Dec (2,408 turnarounds) | Mean absolute error |
 |---|---|
-| Median turnaround per airline and type | 26.9 min |
-| **Turnaround model** | **21.8 min (19% better)** |
-| Next take-off forecast at 100 NM, model vs medians | 22.0 vs 27.1 min |
-| Takes off again within 6 hours (ROC AUC) | 0.93 |
+| Median turnaround per airline and type | 26.7 min |
+| **Turnaround model** | **22.3 min (16% better)** |
+| Next take-off forecast at 100 NM, model vs medians | 22.4 vs 27.0 min |
+| Takes off again within 6 hours (ROC AUC) | 0.94 |
 
 Trailing medians of recent turnarounds (same airline and type over 7 days, the airport over 3 hours) were tried
-as extra inputs and made the error slightly worse (22.2 min), so they are reported in `metrics.json` but not used.
+as extra inputs and did not help (22.35 against 22.33 min), so they are reported in `metrics.json` but not used.
 The Insights page lists turnaround per airline and type.
 
 ## Repository layout

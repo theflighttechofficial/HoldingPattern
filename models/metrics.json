@@ -1,17 +1,24 @@
 {
-  "trained_at": "2026-12-01T06:45:32+00:00",
+  "trained_at": "2026-12-17T22:01:52+00:00",
   "target": "additional ASMA time from 100 NM (minutes)",
-  "n_train": 4320,
-  "n_test": 1441,
+  "n_train": 8152,
+  "n_test": 2718,
   "train_period": [
-    "2026-11-01T00:04:54.008903027",
-    "2026-11-23T13:48:11.961626053"
+    "2026-10-20T18:42:35.577799082",
+    "2026-12-02T05:27:20.500682116"
   ],
   "test_period": [
-    "2026-11-23T13:50:04.667330027",
-    "2026-11-30T23:13:58.553267002"
+    "2026-12-02T05:41:17.225476027",
+    "2026-12-15T23:29:04.081634045"
   ],
-  "weather_features": false,
+  "weather_features": true,
+  "metar_coverage": 1.0,
+  "data_period": [
+    "2026-10-20T18:42:35.577799082",
+    "2026-12-15T23:29:04.081634045"
+  ],
+  "data_start": "2026-10-21",
+  "n_arrivals": 10870,
   "features": [
     "hour_sin",
     "hour_cos",
@@ -25,66 +32,1093 @@
     "recent_add_min",
     "sector_idx",
     "wake_heavy",
-    "runway_idx"
+    "runway_idx",
+    "wind_kt",
+    "gust_kt",
+    "vis_m",
+    "ceiling_ft",
+    "has_ts",
+    "has_rain",
+    "has_obscuration",
+    "crosswind_kt"
   ],
   "baseline_median": {
-    "mae_min": 3.035,
-    "rmse_min": 4.495
+    "mae_min": 3.016,
+    "rmse_min": 4.442
   },
   "baseline_hour_of_day": {
-    "mae_min": 2.868,
-    "rmse_min": 4.225
+    "mae_min": 2.773,
+    "rmse_min": 4.121
   },
+  "regressors": {
+    "hist_gradient_boosting": {
+      "mae_min": 2.32,
+      "rmse_min": 3.532
+    },
+    "lightgbm": {
+      "mae_min": 2.311,
+      "rmse_min": 3.533
+    }
+  },
+  "explanations": {
+    "method": "LightGBM twin, SHAP contributions (pred_contrib); time of day = hour sine + cosine",
+    "max_additivity_error": 3.019806626980426e-14,
+    "base_value_min": 2.76
+  },
+  "rolling": {
+    "method": "rolling origin: train on everything before each of the last 4 weeks, test on that week",
+    "weeks": [
+      {
+        "start": "2026-11-18T18:30:00",
+        "end": "2026-11-25T18:30:00",
+        "n_train": 5572,
+        "n_test": 1342,
+        "model_mae_min": 2.362,
+        "baseline_median_mae_min": 2.897,
+        "baseline_hour_of_day_mae_min": 2.713,
+        "improvement_vs_best_baseline_pct": 12.9,
+        "coverage_p10_p90": 0.79,
+        "lightgbm_mae_min": 2.384,
+        "model_without_weather_mae_min": 2.41,
+        "test_holds": 20,
+        "hold_roc_auc": 0.86
+      },
+      {
+        "start": "2026-11-25T18:30:00",
+        "end": "2026-12-02T18:30:00",
+        "n_train": 6914,
+        "n_test": 1368,
+        "model_mae_min": 2.312,
+        "baseline_median_mae_min": 3.003,
+        "baseline_hour_of_day_mae_min": 2.787,
+        "improvement_vs_best_baseline_pct": 17.0,
+        "coverage_p10_p90": 0.815,
+        "lightgbm_mae_min": 2.335,
+        "model_without_weather_mae_min": 2.29,
+        "test_holds": 19,
+        "hold_roc_auc": 0.771
+      },
+      {
+        "start": "2026-12-02T18:30:00",
+        "end": "2026-12-09T18:30:00",
+        "n_train": 8282,
+        "n_test": 1392,
+        "model_mae_min": 2.246,
+        "baseline_median_mae_min": 2.998,
+        "baseline_hour_of_day_mae_min": 2.745,
+        "improvement_vs_best_baseline_pct": 18.2,
+        "coverage_p10_p90": 0.777,
+        "lightgbm_mae_min": 2.291,
+        "model_without_weather_mae_min": 2.231,
+        "test_holds": 20,
+        "hold_roc_auc": 0.844
+      },
+      {
+        "start": "2026-12-09T18:30:00",
+        "end": "2026-12-16T18:30:00",
+        "n_train": 9674,
+        "n_test": 1196,
+        "model_mae_min": 2.32,
+        "baseline_median_mae_min": 2.997,
+        "baseline_hour_of_day_mae_min": 2.771,
+        "improvement_vs_best_baseline_pct": 16.3,
+        "coverage_p10_p90": 0.782,
+        "lightgbm_mae_min": 2.316,
+        "model_without_weather_mae_min": 2.335,
+        "test_holds": 8,
+        "hold_roc_auc": 0.922
+      }
+    ],
+    "summary": {
+      "weeks_scored": 4,
+      "n_test": 5298,
+      "mean_weekly_model_mae_min": 2.31,
+      "model_mae_min": 2.309,
+      "baseline_median_mae_min": 2.974,
+      "baseline_hour_of_day_mae_min": 2.754,
+      "weeks_model_beats_best_baseline": 4,
+      "improvement_vs_best_baseline_pct": 16.2,
+      "lightgbm_mae_min": 2.331,
+      "hold_roc_auc": 0.839,
+      "test_holds": 67
+    },
+    "forecast_range": {
+      "coverage_p10_p90": 0.791,
+      "coverage_target": [
+        0.75,
+        0.85
+      ],
+      "below_p10": 0.107,
+      "above_p90": 0.102,
+      "mean_width_min": 7.29,
+      "pinball_p10": 0.413,
+      "pinball_p50": 1.155,
+      "pinball_p90": 0.683
+    },
+    "hold": {
+      "test_positives": 67,
+      "n": 5298,
+      "roc_auc": 0.839,
+      "brier": 0.011,
+      "brier_base_rate": 0.0125,
+      "brier_skill": 0.12,
+      "calibration": [
+        {
+          "bin": [
+            0.0,
+            0.1
+          ],
+          "n": 5188,
+          "mean_forecast": 0.007,
+          "observed": 0.008
+        },
+        {
+          "bin": [
+            0.1,
+            0.2
+          ],
+          "n": 53,
+          "mean_forecast": 0.146,
+          "observed": 0.132
+        },
+        {
+          "bin": [
+            0.2,
+            0.3
+          ],
+          "n": 27,
+          "mean_forecast": 0.239,
+          "observed": 0.222
+        },
+        {
+          "bin": [
+            0.3,
+            0.4
+          ],
+          "n": 11,
+          "mean_forecast": 0.358,
+          "observed": 0.273
+        },
+        {
+          "bin": [
+            0.4,
+            0.5
+          ],
+          "n": 8,
+          "mean_forecast": 0.45,
+          "observed": 0.25
+        },
+        {
+          "bin": [
+            0.5,
+            0.6
+          ],
+          "n": 4,
+          "mean_forecast": 0.517,
+          "observed": 0.5
+        },
+        {
+          "bin": [
+            0.6,
+            0.7
+          ],
+          "n": 5,
+          "mean_forecast": 0.648,
+          "observed": 0.6
+        },
+        {
+          "bin": [
+            0.7,
+            0.8
+          ],
+          "n": 2,
+          "mean_forecast": 0.736,
+          "observed": 1.0
+        }
+      ]
+    },
+    "hold_minutes": {
+      "mae_min": 0.155,
+      "baseline_mean_mae_min": 0.223,
+      "mean_actual_min": 0.095,
+      "mean_expected_min": 0.09
+    },
+    "ablation": {
+      "features_removed": [
+        "wind_kt",
+        "gust_kt",
+        "vis_m",
+        "ceiling_ft",
+        "has_ts",
+        "has_rain",
+        "has_obscuration",
+        "crosswind_kt"
+      ],
+      "model_with_weather_mae_min": 2.309,
+      "model_without_weather_mae_min": 2.315,
+      "weather_gain_min": 0.006
+    },
+    "by_weather": {
+      "wet": {
+        "n": 613,
+        "model_mae_min": 2.627,
+        "model_without_weather_mae_min": 2.631,
+        "baseline_hour_of_day_mae_min": 3.171,
+        "mean_actual_min": 4.012
+      },
+      "dry": {
+        "n": 4685,
+        "model_mae_min": 2.268,
+        "model_without_weather_mae_min": 2.273,
+        "baseline_hour_of_day_mae_min": 2.699,
+        "mean_actual_min": 2.951
+      }
+    }
+  },
+  "main_regressor": "hist_gradient_boosting",
   "model": {
-    "mae_min": 2.439,
-    "rmse_min": 3.682
+    "mae_min": 2.32,
+    "rmse_min": 3.532
   },
-  "mae_improvement_vs_best_baseline_pct": 15.0,
+  "mae_improvement_vs_best_baseline_pct": 16.3,
+  "forecast_range": {
+    "coverage_p10_p90": 0.798,
+    "coverage_target": [
+      0.75,
+      0.85
+    ],
+    "below_p10": 0.11,
+    "above_p90": 0.092,
+    "mean_width_min": 7.51,
+    "pinball_p10": 0.413,
+    "pinball_p50": 1.16,
+    "pinball_p90": 0.675,
+    "method": "quantile models (p10, p90), widened by conformalised quantile regression on the newest 15% of the training rows",
+    "range_adjust_min": 0.232
+  },
   "feature_importance": [
     {
       "feature": "inbound_100nm",
-      "mae_increase_min": 0.849
-    },
-    {
-      "feature": "hour_cos",
-      "mae_increase_min": 0.07
-    },
-    {
-      "feature": "hour_sin",
-      "mae_increase_min": 0.062
-    },
-    {
-      "feature": "sector_idx",
-      "mae_increase_min": 0.053
-    },
-    {
-      "feature": "arrivals_60m",
-      "mae_increase_min": 0.05
-    },
-    {
-      "feature": "airborne_100nm",
-      "mae_increase_min": 0.047
+      "mae_increase_min": 1.147
     },
     {
       "feature": "airborne_40nm",
-      "mae_increase_min": 0.041
+      "mae_increase_min": 0.115
+    },
+    {
+      "feature": "hour_cos",
+      "mae_increase_min": 0.091
     },
     {
       "feature": "recent_add_min",
-      "mae_increase_min": 0.026
+      "mae_increase_min": 0.057
     },
     {
-      "feature": "dow",
-      "mae_increase_min": 0.008
+      "feature": "airborne_100nm",
+      "mae_increase_min": 0.045
+    },
+    {
+      "feature": "sector_idx",
+      "mae_increase_min": 0.045
+    },
+    {
+      "feature": "arrivals_60m",
+      "mae_increase_min": 0.036
+    },
+    {
+      "feature": "hour_sin",
+      "mae_increase_min": 0.035
     },
     {
       "feature": "departures_60m",
-      "mae_increase_min": 0.007
+      "mae_increase_min": 0.005
+    },
+    {
+      "feature": "dow",
+      "mae_increase_min": 0.004
     }
   ],
-  "holds_in_data": 98,
+  "holds_in_data": 171,
   "hold_classifier": {
-    "roc_auc": 0.777,
-    "test_positives": 22
+    "test_positives": 28,
+    "n": 2718,
+    "roc_auc": 0.87,
+    "brier": 0.0086,
+    "brier_base_rate": 0.0102,
+    "brier_skill": 0.157,
+    "calibration": [
+      {
+        "bin": [
+          0.0,
+          0.1
+        ],
+        "n": 2656,
+        "mean_forecast": 0.007,
+        "observed": 0.005
+      },
+      {
+        "bin": [
+          0.1,
+          0.2
+        ],
+        "n": 31,
+        "mean_forecast": 0.137,
+        "observed": 0.129
+      },
+      {
+        "bin": [
+          0.2,
+          0.3
+        ],
+        "n": 11,
+        "mean_forecast": 0.233,
+        "observed": 0.364
+      },
+      {
+        "bin": [
+          0.3,
+          0.4
+        ],
+        "n": 14,
+        "mean_forecast": 0.348,
+        "observed": 0.357
+      },
+      {
+        "bin": [
+          0.4,
+          0.5
+        ],
+        "n": 4,
+        "mean_forecast": 0.463,
+        "observed": 0.0
+      },
+      {
+        "bin": [
+          0.5,
+          0.6
+        ],
+        "n": 1,
+        "mean_forecast": 0.578,
+        "observed": 1.0
+      },
+      {
+        "bin": [
+          0.6,
+          0.7
+        ],
+        "n": 1,
+        "mean_forecast": 0.643,
+        "observed": 1.0
+      }
+    ],
+    "weighting": "none, so the probability is calibrated"
+  },
+  "hold_minutes": {
+    "n_train_holds": 143,
+    "mae_min": 0.13,
+    "baseline_mean_mae_min": 0.197,
+    "mean_actual_min": 0.068,
+    "mean_expected_min": 0.09
+  },
+  "fuel": {
+    "per_type_kg_min": {
+      "A20N": 13.54,
+      "A21N": 17.57,
+      "A319": 22.24,
+      "A320": 22.62,
+      "A321": 30.0,
+      "A332": 48.13,
+      "A333": 48.06,
+      "A343": 64.92,
+      "A359": 63.38,
+      "AT76": 9.03,
+      "B38M": 21.55,
+      "B737": 22.0,
+      "B738": 23.46,
+      "B739": 25.3,
+      "B744": 103.88,
+      "B752": 39.94,
+      "B763": 52.61,
+      "B77L": 94.14,
+      "B77W": 94.14,
+      "B788": 42.81,
+      "B789": 58.86,
+      "GL5T": 12.8,
+      "GLF6": 12.8
+    },
+    "measured_types": [
+      "A20N",
+      "A21N",
+      "A320",
+      "AT76",
+      "B38M",
+      "B738"
+    ],
+    "openap_scale": 0.637,
+    "default_kg_min": 18.52,
+    "holds_used": 162,
+    "method": "measured holding fuel flow per type (OpenAP over real hold tracks) when a type has 5+ holds, else OpenAP level holding (10,000 ft, 220 kt) scaled to the measured holds; CO2 = 3.16 x fuel"
+  },
+  "turnaround": {
+    "pairing": {
+      "n_landings": 10907,
+      "n_paired": 9666,
+      "pairing_rate": 0.886,
+      "max_gap_h": 6.0,
+      "rule": "the same airframe's (ICAO hex) next take-off from this airport within 6 hours of landing, with no other landing of it in between",
+      "n_turns": 9666,
+      "median_min": 75.1,
+      "p25_min": 63.6,
+      "p75_min": 106.6,
+      "by_airline": [
+        {
+          "airline": "IndiGo",
+          "n_landings": 7195,
+          "pairing_rate": 0.872,
+          "n_turns": 6277,
+          "median_min": 72.4,
+          "p25_min": 62.6,
+          "p75_min": 96.9
+        },
+        {
+          "airline": "Air India",
+          "n_landings": 698,
+          "pairing_rate": 0.762,
+          "n_turns": 532,
+          "median_min": 68.2,
+          "p25_min": 61.3,
+          "p75_min": 91.9
+        },
+        {
+          "airline": "Air India Express",
+          "n_landings": 541,
+          "pairing_rate": 0.961,
+          "n_turns": 520,
+          "median_min": 67.0,
+          "p25_min": 60.1,
+          "p75_min": 101.1
+        },
+        {
+          "airline": "Akasa Air",
+          "n_landings": 218,
+          "pairing_rate": 0.995,
+          "n_turns": 217,
+          "median_min": 72.5,
+          "p25_min": 66.5,
+          "p75_min": 85.8
+        },
+        {
+          "airline": "Emirates",
+          "n_landings": 178,
+          "pairing_rate": 1.0,
+          "n_turns": 178,
+          "median_min": 115.5,
+          "p25_min": 110.0,
+          "p75_min": 122.0
+        },
+        {
+          "airline": "Etihad",
+          "n_landings": 169,
+          "pairing_rate": 1.0,
+          "n_turns": 169,
+          "median_min": 102.8,
+          "p25_min": 86.7,
+          "p75_min": 125.2
+        },
+        {
+          "airline": "SriLankan",
+          "n_landings": 159,
+          "pairing_rate": 0.994,
+          "n_turns": 158,
+          "median_min": 73.2,
+          "p25_min": 67.2,
+          "p75_min": 81.5
+        },
+        {
+          "airline": "Singapore Airlines",
+          "n_landings": 155,
+          "pairing_rate": 1.0,
+          "n_turns": 155,
+          "median_min": 106.4,
+          "p25_min": 98.5,
+          "p75_min": 120.9
+        },
+        {
+          "airline": "AirAsia",
+          "n_landings": 112,
+          "pairing_rate": 1.0,
+          "n_turns": 112,
+          "median_min": 58.0,
+          "p25_min": 54.9,
+          "p75_min": 61.6
+        },
+        {
+          "airline": "Malaysia Airlines",
+          "n_landings": 107,
+          "pairing_rate": 0.953,
+          "n_turns": 102,
+          "median_min": 77.5,
+          "p25_min": 71.3,
+          "p75_min": 83.0
+        },
+        {
+          "airline": "Qatar Airways",
+          "n_landings": 97,
+          "pairing_rate": 0.959,
+          "n_turns": 93,
+          "median_min": 115.3,
+          "p25_min": 106.8,
+          "p75_min": 137.0
+        },
+        {
+          "airline": "CSS",
+          "n_landings": 92,
+          "pairing_rate": 0.978,
+          "n_turns": 90,
+          "median_min": 112.1,
+          "p25_min": 100.3,
+          "p75_min": 128.2
+        },
+        {
+          "airline": "Cathay Pacific",
+          "n_landings": 84,
+          "pairing_rate": 0.988,
+          "n_turns": 83,
+          "median_min": 116.7,
+          "p25_min": 104.3,
+          "p75_min": 136.7
+        },
+        {
+          "airline": "Thai Airways",
+          "n_landings": 85,
+          "pairing_rate": 0.965,
+          "n_turns": 82,
+          "median_min": 73.9,
+          "p25_min": 68.2,
+          "p75_min": 81.6
+        },
+        {
+          "airline": "Oman Air",
+          "n_landings": 76,
+          "pairing_rate": 1.0,
+          "n_turns": 76,
+          "median_min": 75.7,
+          "p25_min": 71.7,
+          "p75_min": 79.4
+        },
+        {
+          "airline": "ADY",
+          "n_landings": 70,
+          "pairing_rate": 0.986,
+          "n_turns": 69,
+          "median_min": 59.2,
+          "p25_min": 56.2,
+          "p75_min": 64.3
+        },
+        {
+          "airline": "Gulf Air",
+          "n_landings": 65,
+          "pairing_rate": 0.985,
+          "n_turns": 64,
+          "median_min": 88.1,
+          "p25_min": 83.0,
+          "p75_min": 91.1
+        },
+        {
+          "airline": "AIQ",
+          "n_landings": 56,
+          "pairing_rate": 1.0,
+          "n_turns": 56,
+          "median_min": 55.3,
+          "p25_min": 51.3,
+          "p75_min": 58.0
+        },
+        {
+          "airline": "British Airways",
+          "n_landings": 55,
+          "pairing_rate": 1.0,
+          "n_turns": 55,
+          "median_min": 136.5,
+          "p25_min": 126.6,
+          "p75_min": 147.6
+        },
+        {
+          "airline": "Kuwait Airways",
+          "n_landings": 55,
+          "pairing_rate": 0.982,
+          "n_turns": 54,
+          "median_min": 76.4,
+          "p25_min": 71.6,
+          "p75_min": 85.6
+        },
+        {
+          "airline": "Air Arabia",
+          "n_landings": 54,
+          "pairing_rate": 0.981,
+          "n_turns": 53,
+          "median_min": 62.4,
+          "p25_min": 58.5,
+          "p75_min": 66.0
+        },
+        {
+          "airline": "OAH",
+          "n_landings": 97,
+          "pairing_rate": 0.515,
+          "n_turns": 50,
+          "median_min": 200.2,
+          "p25_min": 135.6,
+          "p75_min": 236.5
+        },
+        {
+          "airline": "THY",
+          "n_landings": 47,
+          "pairing_rate": 0.936,
+          "n_turns": 44,
+          "median_min": 161.6,
+          "p25_min": 142.9,
+          "p75_min": 177.3
+        },
+        {
+          "airline": "Ethiopian",
+          "n_landings": 45,
+          "pairing_rate": 0.956,
+          "n_turns": 43,
+          "median_min": 105.3,
+          "p25_min": 93.1,
+          "p75_min": 130.6
+        },
+        {
+          "airline": "CBJ",
+          "n_landings": 40,
+          "pairing_rate": 1.0,
+          "n_turns": 40,
+          "median_min": 122.9,
+          "p25_min": 109.2,
+          "p75_min": 133.9
+        },
+        {
+          "airline": "Lufthansa",
+          "n_landings": 40,
+          "pairing_rate": 1.0,
+          "n_turns": 40,
+          "median_min": 118.8,
+          "p25_min": 113.9,
+          "p75_min": 130.2
+        },
+        {
+          "airline": "US-Bangla",
+          "n_landings": 33,
+          "pairing_rate": 1.0,
+          "n_turns": 33,
+          "median_min": 81.7,
+          "p25_min": 76.0,
+          "p75_min": 84.9
+        },
+        {
+          "airline": "Scoot",
+          "n_landings": 31,
+          "pairing_rate": 0.968,
+          "n_turns": 30,
+          "median_min": 84.9,
+          "p25_min": 79.8,
+          "p75_min": 89.8
+        },
+        {
+          "airline": "Sichuan Airlines",
+          "n_landings": 28,
+          "pairing_rate": 1.0,
+          "n_turns": 28,
+          "median_min": 114.9,
+          "p25_min": 105.2,
+          "p75_min": 123.9
+        },
+        {
+          "airline": "Alliance Air",
+          "n_landings": 20,
+          "pairing_rate": 1.0,
+          "n_turns": 20,
+          "median_min": 47.4,
+          "p25_min": 42.5,
+          "p75_min": 63.5
+        },
+        {
+          "airline": "HYT",
+          "n_landings": 17,
+          "pairing_rate": 1.0,
+          "n_turns": 17,
+          "median_min": 91.3,
+          "p25_min": 84.9,
+          "p75_min": 109.3
+        },
+        {
+          "airline": "Biman Bangladesh",
+          "n_landings": 16,
+          "pairing_rate": 1.0,
+          "n_turns": 16,
+          "median_min": 77.3,
+          "p25_min": 74.4,
+          "p75_min": 84.5
+        },
+        {
+          "airline": "Royal Brunei",
+          "n_landings": 16,
+          "pairing_rate": 1.0,
+          "n_turns": 16,
+          "median_min": 200.6,
+          "p25_min": 85.0,
+          "p75_min": 325.6
+        },
+        {
+          "airline": "HKC",
+          "n_landings": 15,
+          "pairing_rate": 1.0,
+          "n_turns": 15,
+          "median_min": 115.8,
+          "p25_min": 104.8,
+          "p75_min": 126.3
+        },
+        {
+          "airline": "JZR",
+          "n_landings": 16,
+          "pairing_rate": 0.938,
+          "n_turns": 15,
+          "median_min": 65.8,
+          "p25_min": 62.9,
+          "p75_min": 77.7
+        },
+        {
+          "airline": "Blue Dart",
+          "n_landings": 57,
+          "pairing_rate": 0.175,
+          "n_turns": 10,
+          "median_min": 97.4,
+          "p25_min": 78.5,
+          "p75_min": 108.9
+        }
+      ],
+      "by_type": [
+        {
+          "typecode": "A21N",
+          "n_landings": 3594,
+          "pairing_rate": 0.906,
+          "n_turns": 3256,
+          "median_min": 74.3,
+          "p25_min": 65.3,
+          "p75_min": 99.8
+        },
+        {
+          "typecode": "A20N",
+          "n_landings": 2576,
+          "pairing_rate": 0.849,
+          "n_turns": 2188,
+          "median_min": 73.0,
+          "p25_min": 62.8,
+          "p75_min": 100.4
+        },
+        {
+          "typecode": "AT76",
+          "n_landings": 1050,
+          "pairing_rate": 0.739,
+          "n_turns": 776,
+          "median_min": 54.5,
+          "p25_min": 47.9,
+          "p75_min": 63.0
+        },
+        {
+          "typecode": "B38M",
+          "n_landings": 687,
+          "pairing_rate": 0.975,
+          "n_turns": 670,
+          "median_min": 74.7,
+          "p25_min": 63.5,
+          "p75_min": 102.3
+        },
+        {
+          "typecode": "A320",
+          "n_landings": 574,
+          "pairing_rate": 0.934,
+          "n_turns": 536,
+          "median_min": 68.6,
+          "p25_min": 59.6,
+          "p75_min": 83.2
+        },
+        {
+          "typecode": "B77W",
+          "n_landings": 212,
+          "pairing_rate": 0.991,
+          "n_turns": 210,
+          "median_min": 113.3,
+          "p25_min": 104.3,
+          "p75_min": 120.0
+        },
+        {
+          "typecode": "B738",
+          "n_landings": 240,
+          "pairing_rate": 0.854,
+          "n_turns": 205,
+          "median_min": 78.1,
+          "p25_min": 71.0,
+          "p75_min": 87.5
+        },
+        {
+          "typecode": "A333",
+          "n_landings": 113,
+          "pairing_rate": 0.982,
+          "n_turns": 111,
+          "median_min": 95.4,
+          "p25_min": 84.7,
+          "p75_min": 113.2
+        },
+        {
+          "typecode": "A332",
+          "n_landings": 110,
+          "pairing_rate": 0.991,
+          "n_turns": 109,
+          "median_min": 126.9,
+          "p25_min": 108.7,
+          "p75_min": 148.5
+        },
+        {
+          "typecode": "B788",
+          "n_landings": 101,
+          "pairing_rate": 0.99,
+          "n_turns": 100,
+          "median_min": 113.6,
+          "p25_min": 89.8,
+          "p75_min": 136.5
+        },
+        {
+          "typecode": "B744",
+          "n_landings": 92,
+          "pairing_rate": 0.989,
+          "n_turns": 91,
+          "median_min": 138.9,
+          "p25_min": 124.0,
+          "p75_min": 161.9
+        },
+        {
+          "typecode": "A321",
+          "n_landings": 89,
+          "pairing_rate": 1.0,
+          "n_turns": 89,
+          "median_min": 82.5,
+          "p25_min": 63.1,
+          "p75_min": 120.6
+        },
+        {
+          "typecode": "B763",
+          "n_landings": 89,
+          "pairing_rate": 0.978,
+          "n_turns": 87,
+          "median_min": 110.8,
+          "p25_min": 98.6,
+          "p75_min": 125.4
+        },
+        {
+          "typecode": "B77L",
+          "n_landings": 80,
+          "pairing_rate": 0.912,
+          "n_turns": 73,
+          "median_min": 147.7,
+          "p25_min": 136.5,
+          "p75_min": 171.7
+        },
+        {
+          "typecode": "B78X",
+          "n_landings": 56,
+          "pairing_rate": 1.0,
+          "n_turns": 56,
+          "median_min": 104.0,
+          "p25_min": 98.9,
+          "p75_min": 108.5
+        },
+        {
+          "typecode": "B789",
+          "n_landings": 51,
+          "pairing_rate": 0.98,
+          "n_turns": 50,
+          "median_min": 111.9,
+          "p25_min": 105.8,
+          "p75_min": 117.7
+        },
+        {
+          "typecode": "A359",
+          "n_landings": 41,
+          "pairing_rate": 1.0,
+          "n_turns": 41,
+          "median_min": 111.6,
+          "p25_min": 103.7,
+          "p75_min": 121.4
+        },
+        {
+          "typecode": "A343",
+          "n_landings": 40,
+          "pairing_rate": 1.0,
+          "n_turns": 40,
+          "median_min": 118.8,
+          "p25_min": 113.9,
+          "p75_min": 130.2
+        },
+        {
+          "typecode": "B752",
+          "n_landings": 71,
+          "pairing_rate": 0.338,
+          "n_turns": 24,
+          "median_min": 97.4,
+          "p25_min": 88.4,
+          "p75_min": 112.8
+        },
+        {
+          "typecode": "A319",
+          "n_landings": 15,
+          "pairing_rate": 1.0,
+          "n_turns": 15,
+          "median_min": 84.6,
+          "p25_min": 71.2,
+          "p75_min": 90.1
+        }
+      ]
+    },
+    "target": "minutes from landing to the same airframe's next take-off from this airport (paired landings)",
+    "features": [
+      "pred_add_min",
+      "eta_hour_sin",
+      "eta_hour_cos",
+      "eta_dow",
+      "airline_idx",
+      "type_idx",
+      "wake_heavy"
+    ],
+    "n_train_turns": 7225,
+    "n_test_turns": 2408,
+    "turnaround": {
+      "model_mae_min": 22.33,
+      "baseline_mae_min": 26.72,
+      "improvement_pct": 16.4,
+      "baseline": "median turnaround per airline and type in the training period"
+    },
+    "next_takeoff_from_100nm": {
+      "model_mae_min": 22.43,
+      "baseline_mae_min": 27.03,
+      "model": "100 NM time + unimpeded time + forecast extra minutes + forecast turnaround",
+      "baseline": "100 NM time + unimpeded time + median extra minutes + median turnaround per airline and type"
+    },
+    "by_airline": [
+      {
+        "airline": "IndiGo",
+        "n": 1560,
+        "model_mae_min": 27.33,
+        "baseline_mae_min": 32.31,
+        "median_turn_min": 72.2
+      },
+      {
+        "airline": "Air India",
+        "n": 135,
+        "model_mae_min": 18.77,
+        "baseline_mae_min": 19.47,
+        "median_turn_min": 69.0
+      },
+      {
+        "airline": "Air India Express",
+        "n": 129,
+        "model_mae_min": 10.39,
+        "baseline_mae_min": 25.45,
+        "median_turn_min": 64.9
+      },
+      {
+        "airline": "Akasa Air",
+        "n": 55,
+        "model_mae_min": 8.54,
+        "baseline_mae_min": 11.11,
+        "median_turn_min": 75.0
+      },
+      {
+        "airline": "Emirates",
+        "n": 43,
+        "model_mae_min": 5.96,
+        "baseline_mae_min": 5.5,
+        "median_turn_min": 115.9
+      },
+      {
+        "airline": "Etihad",
+        "n": 41,
+        "model_mae_min": 11.17,
+        "baseline_mae_min": 21.77,
+        "median_turn_min": 108.5
+      },
+      {
+        "airline": "SriLankan",
+        "n": 41,
+        "model_mae_min": 9.32,
+        "baseline_mae_min": 9.4,
+        "median_turn_min": 71.7
+      },
+      {
+        "airline": "Singapore Airlines",
+        "n": 37,
+        "model_mae_min": 11.61,
+        "baseline_mae_min": 14.47,
+        "median_turn_min": 104.7
+      },
+      {
+        "airline": "AirAsia",
+        "n": 27,
+        "model_mae_min": 5.46,
+        "baseline_mae_min": 4.62,
+        "median_turn_min": 55.9
+      },
+      {
+        "airline": "Malaysia Airlines",
+        "n": 25,
+        "model_mae_min": 10.68,
+        "baseline_mae_min": 8.95,
+        "median_turn_min": 73.5
+      },
+      {
+        "airline": "CSS",
+        "n": 23,
+        "model_mae_min": 21.56,
+        "baseline_mae_min": 24.17,
+        "median_turn_min": 122.0
+      },
+      {
+        "airline": "Qatar Airways",
+        "n": 22,
+        "model_mae_min": 6.51,
+        "baseline_mae_min": 6.81,
+        "median_turn_min": 113.2
+      },
+      {
+        "airline": "Thai Airways",
+        "n": 22,
+        "model_mae_min": 5.6,
+        "baseline_mae_min": 12.37,
+        "median_turn_min": 83.8
+      },
+      {
+        "airline": "Oman Air",
+        "n": 21,
+        "model_mae_min": 5.92,
+        "baseline_mae_min": 5.87,
+        "median_turn_min": 75.6
+      }
+    ],
+    "departs_within_6h": {
+      "auc": 0.936,
+      "brier": 0.0487,
+      "base_rate": 0.886,
+      "n_test": 2718
+    },
+    "ablation_recent_medians": {
+      "features_added": [
+        "turn_med_airline_type_7d",
+        "turn_med_airline_7d",
+        "turn_med_airport_3h"
+      ],
+      "model_mae_min": 22.35,
+      "without_mae_min": 22.33,
+      "used": false,
+      "note": "reported only: the deployed model leaves them out, since a live session starts with no turnaround history"
+    }
   }
 }
