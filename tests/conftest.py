@@ -12,7 +12,10 @@ from holdingpattern.config import load_config  # noqa: E402
 
 @pytest.fixture(scope="session")
 def cfg():
-    return load_config(environ={})
+    c = load_config(environ={})
+    # the synthetic training data starts before the real config's data_start; test_train_respects_data_start sets it
+    c["model"]["data_start"] = None
+    return c
 
 
 @pytest.fixture(scope="session")

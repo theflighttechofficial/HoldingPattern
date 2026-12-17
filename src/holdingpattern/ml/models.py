@@ -19,6 +19,7 @@ import logging
 
 import numpy as np
 import pandas as pd
+from sklearn.base import BaseEstimator, RegressorMixin
 from sklearn.ensemble import HistGradientBoostingClassifier, HistGradientBoostingRegressor
 
 from ..enrich.fuel import CO2_PER_KG_FUEL, holding_fuel_flow_kg_min
@@ -125,10 +126,9 @@ def lgbm_predict(model, x: pd.DataFrame, features: list[str]) -> np.ndarray:
     return np.asarray(_booster(model).predict(x[features].astype(float)), dtype=float)
 
 
-class LgbmEstimator:
-    """Just enough of a scikit-learn regressor around a Booster for permutation importance."""
-
-    _estimator_type = "regressor"
+class LgbmEstimator(RegressorMixin, BaseEstimator):
+    """Just enough of a scikit-learn regressor around a Booster for permutation importance (the base classes
+    supply the estimator tags scikit-learn 1.6+ checks)."""
 
     def __init__(self, booster, features: list[str]):
         self.booster, self.features = _booster(booster), features

@@ -61,6 +61,14 @@ def _improvement(model_mae: float, *baseline_maes: float) -> float:
     return round(100 * (1 - model_mae / min(baseline_maes)), 1)
 
 
+def data_start_ts(cfg) -> float | None:
+    """``model.data_start`` (a local date, YYYY-MM-DD) as epoch seconds at local midnight, or None when unset."""
+    start = (cfg.get("model") or {}).get("data_start")
+    if not start:
+        return None
+    return pd.Timestamp(str(start), tz=cfg["airport"]["timezone"]).timestamp()
+
+
 def _iso(ts: float) -> str:
     return pd.Timestamp(ts, unit="s").isoformat()
 
@@ -260,6 +268,12 @@ def train(store, cfg, out_dir: str | Path, test_fraction: float = 0.25, rolling_
     metar = store.read("metar")
     data = build_training_frame(flights, events, metar if not metar.empty else None, cfg)
     data = data[data["asma100_add_min"].notna()].sort_values("asma100_entry_ts").reset_index(drop=True)
+    # arrivals before model.data_start are left out, e.g. days when the receivers missed low-level traffic near the
+    # airport: landings and take-offs go undetected there, so the traffic counts the features rely on are wrong.
+    # The flights still count as earlier traffic for the first arrivals after the start.
+    t_start = data_start_ts(cfg)
+    if t_start is not None:
+        data = data[data["asma100_entry_ts"] >= t_start].reset_index(drop=True)
     if len(data) < 200:
         raise ValueError(f"only {len(data)} usable arrivals; backfill more days before training")
 
@@ -294,6 +308,7 @@ def train(store, cfg, out_dir: str | Path, test_fraction: float = 0.25, rolling_
         # share of arrivals with a METAR no older than 3 hours at the 100 NM crossing
         "metar_coverage": round(float(data["wind_kt"].notna().mean() if "wind_kt" in data else 0.0), 3),
         "data_period": [_iso(data["asma100_entry_ts"].min()), _iso(data["asma100_entry_ts"].max())],
+        "data_start": (cfg.get("model") or {}).get("data_start"),
         "n_arrivals": int(len(data)),
         "features": features,
         "baseline_median": scores(mean_pred), "baseline_hour_of_day": scores(hour_pred),
@@ -358,6 +373,8 @@ def train(store, cfg, out_dir: str | Path, test_fraction: float = 0.25, rolling_
                   "else OpenAP level holding (10,000 ft, 220 kt) scaled to the measured holds; CO2 = 3.16 x fuel"}
 
     pairs = turn.pair_turnarounds(flights)
+    if t_start is not None:
+        pairs = pairs[pairs["landing_ts"] >= t_start].reset_index(drop=True)
     metrics["turnaround"], split["turnaround"], final["turnaround"] = turn.evaluate_and_fit(
         data, pairs, features, cutoff, model_pred, tz)
 

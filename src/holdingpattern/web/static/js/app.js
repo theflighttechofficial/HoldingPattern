@@ -71,7 +71,8 @@ function rangeLabel(a, b, utc = false) { // "1–23 Nov" or "28 Nov – 3 Dec"; 
   const mon = d => d.toLocaleString('en-GB', { month: 'short', timeZone: 'UTC' });
   return mon(da) === mon(db) ? `${da.getUTCDate()}–${db.getUTCDate()} ${mon(db)}` : `${da.getUTCDate()} ${mon(da)} – ${db.getUTCDate()} ${mon(db)}`;
 }
-const trainLabel = () => { const tp = App.meta?.model?.train_period; return tp ? rangeLabel(isoTs(tp[0]), isoTs(tp[1]), true) : 'earlier weeks'; };
+// train and test periods are arrival times, so they are labelled in local days (like the weekly results)
+const trainLabel = () => { const tp = App.meta?.model?.train_period; return tp ? rangeLabel(isoTs(tp[0]), isoTs(tp[1])) : 'earlier weeks'; };
 const periodLabel = () => { const sp = App.meta?.summary_period; return sp ? `${rangeLabel(localMidnight(sp[0]) + 3600, localMidnight(sp[1]) + 3600)} ${sp[1].slice(0, 4)}` : ''; };
 
 // ------------------------------------------------------------------ data access
@@ -1084,7 +1085,7 @@ async function renderModel() {
         <div class="tile"><div class="label">Will it hold? (ROC AUC)</div><div class="fig">${nf(m.hold_classifier?.roc_auc, 2)}</div><div class="sub">${nf(m.hold_classifier?.test_positives)} holds in the test weeks</div></div>
       </div>
       <div class="grid g2">
-        <section class="card"><h2>Error against baselines</h2><p class="sub">Trained on ${nf(m.n_train)} arrivals (${rangeLabel(isoTs(m.train_period[0]), isoTs(m.train_period[1]), true)}), tested on the next ${nf(m.n_test)} (${rangeLabel(isoTs(m.test_period[0]), isoTs(m.test_period[1]), true)}). Time-based split, so the test days were never seen in training.</p>${M.chart || ''}</section>
+        <section class="card"><h2>Error against baselines</h2><p class="sub">Trained on ${nf(m.n_train)} arrivals (${rangeLabel(isoTs(m.train_period[0]), isoTs(m.train_period[1]))}), tested on the next ${nf(m.n_test)} (${rangeLabel(isoTs(m.test_period[0]), isoTs(m.test_period[1]))}). Time-based split, so the test days were never seen in training.</p>${M.chart || ''}</section>
         <section class="card"><h2>What drives the prediction</h2><p class="sub">Extra minutes of error when the input is shuffled (permutation importance)</p>
           <ul class="imp">${imp.map(x => `<li><span>${esc(x.label)}</span><span class="v">${nf(x.value, 2)} min</span><div class="bar"><i style="width:${(x.value / maxImp) * 100}%"></i></div></li>`).join('')}</ul></section>
       </div>

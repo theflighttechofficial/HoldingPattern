@@ -120,6 +120,9 @@ processor:
 
 model:
   dir: models
+  # Training starts here. Before 21 Oct 2026 the volunteer receivers missed most low-level traffic near Chennai
+  # (fewer than half of the day's landings and take-offs were detected), which corrupts the traffic counts.
+  data_start: "2026-10-21"
 
 web:
   host: 0.0.0.0

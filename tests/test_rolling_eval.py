@@ -158,6 +158,35 @@ def test_train_writes_rolling_metrics(cfg, tmp_path, with_metar):
     assert (tmp_path / "asma_model.joblib").exists()
 
 
+def test_train_respects_data_start(cfg, tmp_path):
+    import copy
+
+    store = synthetic_store()
+    later = copy.deepcopy(cfg)
+    later["model"]["data_start"] = "2026-10-08"
+    metrics = train(store, later, tmp_path)
+    first = pd.Timestamp(metrics["data_period"][0], tz="UTC")
+    assert first >= pd.Timestamp("2026-10-08T00:00", tz=TZ)
+    assert metrics["data_start"] == "2026-10-08"
+    arrivals = store.tables["flights"]["asma100_entry_ts"]
+    assert metrics["n_arrivals"] == int((arrivals >= pd.Timestamp("2026-10-08", tz=TZ).timestamp()).sum())
+
+
+def test_lightgbm_wrapper_works_with_permutation_importance():
+    import lightgbm as lgb
+    from sklearn.inspection import permutation_importance
+
+    from holdingpattern.ml.models import LgbmEstimator
+
+    rng = np.random.default_rng(3)
+    x = pd.DataFrame({"a": rng.normal(size=300), "b": rng.normal(size=300)})
+    y = 3 * x["a"] + rng.normal(scale=0.1, size=300)
+    booster = lgb.train({"objective": "l1", "verbose": -1, "num_leaves": 7}, lgb.Dataset(x, y), num_boost_round=30)
+    imp = permutation_importance(LgbmEstimator(booster, ["a", "b"]), x, y, n_repeats=3, random_state=0,
+                                 scoring="neg_mean_absolute_error")
+    assert imp.importances_mean[0] > imp.importances_mean[1]
+
+
 # --------------------------------------------------------------------------- one METAR rule for every mode
 
 def test_metar_at_uses_the_report_in_force():
